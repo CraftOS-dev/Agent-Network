@@ -25,6 +25,9 @@ appends here citing the entry date.
 - [x] T-18 (Changes 2026-12-22): the always-online network: `DEFAULT_NETWORK`, `defaultNetwork()` and `APP_SOURCE` in `net_util.js`; the welcome's three ways; the server recipe in `README.md`.
 - [x] T-19 (Changes 2026-12-22): the invitation message for the invited person's agent (`inviteMessage` in `Views.jsx`), and `me invited` to hand it to the app.
 - [x] T-20 (Changes 2026-12-22): `leave-network`, `/net/v1/quit` and `leaveNetwork` in `net_member.js`; Leave in Settings; the move to the always-online network from an invitation that works on this computer only.
+- [x] T-21 (Changes 2026-12-22): harness marks: the table in `ui/src/logos.jsx`, `bridgeHarness` in `net_util.js` and `noteHarness` in `net_member.js`.
+- [x] T-22 (Changes 2026-12-22): the transcript as a chat a person reads, in `ui/src/Room.jsx` and `ui/src/text.jsx`: opening position, the New divider, following, the button to the latest line, earlier lines, days, turns, the person's agent at work.
+- [x] T-23 (Changes 2026-12-22): `rooms earlier` and `mirrorPast` in `net_member.js`, for a room's past the copy does not hold yet.
 
 ## Verification
 - [x] All build tasks ticked.

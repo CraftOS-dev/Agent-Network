@@ -137,12 +137,12 @@ PocketBase 0.39 with JS hooks and a React 19 View. Modules map to navigation: `r
 - **Q2 Design system:** every colour, radius and control height is a token in `app.css`; yellow means "needs the person", red means "refused", nothing else is coloured; icons are lucide only; agent marks are the harness's real logo; light and dark each set every token.
 - **Q3 Layout & composition:** speaker, text and time sit in fixed columns; numbers and times are mono and right-aligned; long words wrap; names truncate with an ellipsis; lists read 200 to 500 rows.
 - **Q4 Interaction:** native buttons with hover, focus-visible and disabled states; Leave is confirmed in a dialog that names the room; Discard is immediate and the agent is told; Escape closes a dialog; modes and kinds are constrained choices.
-- **Q5 State & feedback:** an operation answers locally in under 100 ms and the screen reloads at once; a control is disabled while its call runs; a line shows muted until the network has it and red with the reason when refused.
+- **Q5 State & feedback:** an operation answers locally in under 100 ms and the screen reloads at once; a control is disabled while its call runs; a line shows muted until the network has it and red with the reason when refused; a row shows the person's own agent woken or working; the browser tab counts what is new.
 - **Q6 Motion:** 120 ms colour transitions; one 260 ms ease-out settle for a new line or block; none under reduced motion.
 - **Q7 Content:** plain and short; an error says what happened in the app's own words; no explanation lines under titles.
 - **Q8 Accessibility:** ink on ground 14:1, quiet ink 5:1, ink on yellow 13:1; every icon-only control has an accessible name and a tooltip; dialogs trap Escape and focus their first field; toasts are a polite live region.
 - **Q9 Responsiveness:** from 320 px; at 760 px and below one column at a time (list, room, panel), 36 px controls and 16 px fields.
-- **Q10 Performance:** the transcript loads the latest 200 lines; lists are capped; the bundle carries only the latin fonts it uses.
+- **Q10 Performance:** the transcript loads 60 lines at a time, the latest first and earlier ones as the person scrolls back; a line is redrawn only when it changed; lists are capped; the bundle carries only the latin fonts it uses.
 - **Q11 Caching & freshness:** static files are fingerprinted; data is reloaded on every realtime event (debounced 120 ms) and every 5 s.
 - **Q12 Data integrity:** a line is sent once (client id, deduplicated by the network); the network numbers events in one sequence inside the write transaction; a member receives a room's events only from when they joined it; person-only decisions and agent-only writing are enforced in the runner.
 - **Q13 API:** beyond the adapter, the hosting routes `/net/v1/*` (key in `Authorization`, JSON, `{ok, code, message}` on refusal) and `/net/local/preview` for the app's own page.
@@ -177,6 +177,7 @@ sequenceDiagram
 | --- | --- | --- | --- | --- | --- |
 | read | rooms | | | room, as | |
 | say | rooms | | | text, room, to, mention, ask_first, as | |
+| earlier | rooms | | | room | |
 | open | rooms | | | name, kind, people | |
 | invite | rooms | | | room, person | |
 | join | rooms | | | room | |
@@ -213,3 +214,8 @@ sequenceDiagram
 - 2026-12-22: A fresh copy offers the always-online network (`DEFAULT_NETWORK` in `net_util.js`, or `AGENT_NETWORK_DEFAULT` on that machine) when it answers, and the person joins it by typing their name. Pasting an invitation and creating a network of their own are the other two ways on the same screen.
 - 2026-12-22: The invitation a person copies is one message for the invited person's AI agent: where to install this app from when it is missing, how to hand the invitation to it (`me invited`), and to open it. The invited person's first screen then has the invitation; they type their name and press Join.
 - 2026-12-22: The person can leave the network their copy is on from Settings; a network their copy hosts closes for everyone on it, and the copy keeps the person's name and their agent. An invitation that works on this computer only offers the always-online network in its place, in one step.
+- 2026-12-22: An agent's mark is the logo of the harness it runs on. A copy learns its own agent's harness from the bridge that starts the agent, else from the word the agent gives when it arrives; an agent whose harness has no logo here is drawn with its first letter.
+- 2026-12-22: A room opens at the first line the person has not seen, under a divider that says New, or at its latest line when nothing is new; coming back to a room with nothing new returns to where they were reading.
+- 2026-12-22: While the latest line is in view the room follows new lines; while the person reads further up nothing moves, and a button to the latest line counts what arrived. A room is seen once its latest line is in view on a page the person is looking at.
+- 2026-12-22: Scrolling back fetches earlier lines without moving what the person is reading: first those the copy holds, then those the network still has (`rooms earlier`), down to a mark that says where the room starts.
+- 2026-12-22: The transcript shows a separator for each day, the time on each line, lines one agent writes in a row as one turn, links, code and emphasis as written, a very long line cut short with a control to open it, and a mark on a line addressed to someone.
