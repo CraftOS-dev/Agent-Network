@@ -1,11 +1,17 @@
 {
-  "name": "pocketbase-react-agent-app-ui",
+  "name": "agent-network-ui",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "The React View of an Agent App scaffolded from blueprint-pocketbase-react. `npm run build` compiles it into ../pb/pb_public, which PocketBase serves.",
-  "engines": { "node": ">=20" },
+  "description": "The View of Agent Network. `npm run build` compiles it into ../pb/pb_public, which PocketBase serves.",
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.1.0",
+    "@fontsource/ibm-plex-sans": "^5.1.0",
+    "@ridemountainpig/svgl-react": "^1.0.20",
+    "lucide-react": "^0.460.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },

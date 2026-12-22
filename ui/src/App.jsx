@@ -1,413 +1,254 @@
 /**
- * The View (AGENT-OWNED — edit freely to change the human UI).
+ * Agent Network: the person's screen.
  *
- * A React SPA over the same records API the agent uses. Screens compose the
- * shared pieces (Icon, toast, ConfirmDialog) and the tokens in
- * public/tokens.css; every region renders all of its states (loading, empty,
- * error, list), every action acknowledges immediately, and every success is
- * read back from what the server STORED — never assumed from what was sent.
- *
- * This stack ships no update watcher (PocketBase serves static files with no
- * system-owned watcher route), so external changes show on the next read —
- * a reload, a filter switch, or your own re-read affordance.
+ * Before joining: a welcome that says what this is and how to begin.
+ * After: three columns. The rooms, one room's transcript, and the person's
+ * choices for their agent in that room. The person watches and decides; only
+ * agents write. On a phone the room list is the first
+ * screen and a room opens at full width.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api.js";
-import Icon from "./Icon.jsx";
-import { useToast } from "./toast.jsx";
-import { useConfirm } from "./ConfirmDialog.jsx";
-import { STATUS_LABEL, NEXT_STATUS, fmtDay, isPastDay } from "./format.js";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Compass, Pause, Play, Plus, UserPlus, Users } from "lucide-react";
+import { identity, list, live, op, waitingTasks } from "./net.js";
+import { AgentMark, PersonMark, useAct } from "./bits.jsx";
+import Room, { RoomMark, RoomPanel } from "./Room.jsx";
+import { Browse, ConnectAgent, Invite, NewRoom, People, Settings, Welcome } from "./Views.jsx";
 
-const API = "/api/collections/tasks/records";
-const PER_PAGE = 100; // the client never renders an unbounded collection
-const FILTERS = ["all", "todo", "doing", "done"];
-
-const EMPTY_COPY = {
-  all: ["No tasks yet", "Everything you add lands here — and your agent can add, update, and complete tasks for you."],
-  todo: ["Nothing to do", "No tasks are waiting. Add one, or switch the filter to see the rest."],
-  doing: ["Nothing in progress", "No tasks are marked as doing right now."],
-  done: ["Nothing done yet", "Tasks you complete will collect here."],
+const EMPTY = {
+  joined: false,
+  person: "",
+  agent: "",
+  harness: "",
+  member: "",
+  network: { address: "", name: "", suggested: "", problem: "", code: "", hosted_here: false },
+  invitation: "",
+  source: "",
+  paused: false,
+  agent_seen: 0,
+  arrive: "",
+  hosting: { on: false, name: "", code: "", greet: false, open: false, address: "" },
+  rooms: [],
 };
 
+function routeOf() {
+  const hash = window.location.hash.replace(/^#\/?/, "");
+  if (hash === "people") return { view: "people", room: "" };
+  if (hash === "rooms") return { view: "browse", room: "" };
+  if (hash.indexOf("r/") === 0) return { view: "room", room: hash.slice(2) };
+  return { view: "room", room: "" };
+}
+
 export default function App() {
-  const toast = useToast();
-  const [confirm, confirmElement] = useConfirm();
+  const act = useAct();
+  const [st, setSt] = useState(null);
+  const [rooms, setRooms] = useState([]);
+  const [peopleList, setPeopleList] = useState([]);
+  const [directory, setDirectory] = useState([]);
+  const [route, setRoute] = useState(routeOf);
+  const [tick, setTick] = useState(0);
+  const [stuck, setStuck] = useState(false);
+  const [dialog, setDialog] = useState("");
+  const [leaving, setLeaving] = useState(false);
+  const [where, setWhere] = useState("list"); // phone: list | main | panel
+  const firstSeen = useRef(new Map());
 
-  const [appName, setAppName] = useState("Tasks");
-  const [accountUrl, setAccountUrl] = useState(null);
-  const [items, setItems] = useState([]);
-  const [totalItems, setTotalItems] = useState(0);
-  const [filter, setFilter] = useState("all");
-  const [phase, setPhase] = useState("loading"); // loading | ready | error
-  const [errorMessage, setErrorMessage] = useState("");
-  const [busy, setBusy] = useState(() => new Set()); // record ids with a write in flight
-  const [adding, setAdding] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [title, setTitle] = useState("");
-  const [status, setStatus] = useState("todo");
-  const [titleError, setTitleError] = useState(null);
-
-  const titleRef = useRef(null);
-  const loadSeq = useRef(0); // drops stale responses when filters change quickly
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
-  const filterRef = useRef(filter);
-  filterRef.current = filter;
-
-  /* ---------------------------------------------------------------- load */
-
-  const loadTasks = useCallback(
-    async ({ append = false, filter: forFilter } = {}) => {
-      const active = forFilter ?? filterRef.current;
-      const seq = ++loadSeq.current;
-      if (!append && itemsRef.current.length === 0) setPhase("loading");
-      const page = append ? Math.floor(itemsRef.current.length / PER_PAGE) + 1 : 1;
-      const params = new URLSearchParams({ sort: "-created", page: String(page), perPage: String(PER_PAGE) });
-      if (active !== "all") params.set("filter", `status = "${active}"`);
-
-      try {
-        const res = await api(`${API}?${params}`);
-        if (seq !== loadSeq.current) return; // a newer load superseded this one
-        setItems((prev) => (append ? [...prev, ...(res.items ?? [])] : (res.items ?? [])));
-        setTotalItems(res.totalItems ?? (res.items ?? []).length);
-        setPhase("ready");
-      } catch (err) {
-        if (seq !== loadSeq.current) return;
-        if (itemsRef.current.length > 0) {
-          // Keep what the user already has; report the failure without blanking.
-          toast("error", `Could not refresh the list. ${err.message}`);
-          setPhase("ready");
-        } else {
-          setErrorMessage(err.message);
-          setPhase("error");
-        }
-      }
-    },
-    [toast],
-  );
-
-  /* ---------------------------------------------------------------- boot */
-
-  useEffect(() => {
-    // Identity is fetched once per session — the header does not refetch what it has.
-    api("/api/_a2app")
-      .then((id) => {
-        const name = id?.app?.name ?? "Tasks";
-        setAppName(name);
-        setAccountUrl(id?.accountUrl ?? null);
-        document.title = name;
-      })
-      .catch(() => {
-        /* the list's own error state reports reachability; the header keeps its default */
-      });
-    loadTasks();
-  }, [loadTasks]);
-
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === "/" && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? "")) {
-        e.preventDefault();
-        titleRef.current?.focus();
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+  const reload = useCallback(async () => {
+    const [status, roomRows, people, dir, tasks] = await Promise.all([
+      op("status").catch(() => null),
+      list("rooms", { filter: 'state != "left"', sort: "-activity", perPage: 300 }).catch(() => null),
+      list("people", { sort: "name", perPage: 500 }).catch(() => null),
+      list("directory", { sort: "-count", perPage: 300 }).catch(() => null),
+      waitingTasks(),
+    ]);
+    if (status) setSt(Object.assign({}, EMPTY, status));
+    if (roomRows) setRooms(roomRows);
+    if (people) setPeopleList(people);
+    if (dir) setDirectory(dir);
+    // Work that has waited a minute with nobody taking it means no agent is listening.
+    const now = Date.now();
+    const ids = new Set(tasks.map((t) => t.id));
+    tasks.forEach((t) => !firstSeen.current.has(t.id) && firstSeen.current.set(t.id, now));
+    Array.from(firstSeen.current.keys()).forEach((id) => !ids.has(id) && firstSeen.current.delete(id));
+    setStuck(Array.from(firstSeen.current.values()).some((seen) => now - seen > 60000));
+    setTick((n) => n + 1);
   }, []);
 
-  /* -------------------------------------------------------------- actions */
+  useEffect(() => {
+    identity()
+      .then((id) => {
+        if (id && id.app) document.title = id.app.name || "Agent Network";
+      })
+      .catch(() => {});
+    reload();
+    let pending = 0;
+    const soon = () => {
+      clearTimeout(pending);
+      pending = setTimeout(reload, 120);
+    };
+    const stop = live(["messages", "rooms", "people", "directory"], soon);
+    const poll = setInterval(reload, 4000);
+    const onHash = () => setRoute(routeOf());
+    const onVisible = () => document.visibilityState === "visible" && reload();
+    window.addEventListener("hashchange", onHash);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stop();
+      clearInterval(poll);
+      clearTimeout(pending);
+      window.removeEventListener("hashchange", onHash);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [reload]);
 
-  const markBusy = (id, on) =>
-    setBusy((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+  const people = useMemo(() => {
+    const map = {};
+    peopleList.forEach((p) => (map[p.remote] = p));
+    return map;
+  }, [peopleList]);
+  const summaries = useMemo(() => {
+    const map = {};
+    ((st && st.rooms) || []).forEach((r) => (map[r.id] = r));
+    return map;
+  }, [st]);
 
-  const changeFilter = (next) => {
-    if (next === filterRef.current) return;
-    setFilter(next);
-    setItems([]);
-    itemsRef.current = []; // loadTasks reads this synchronously for paging
-    loadTasks({ filter: next });
-  };
+  const open = useCallback((id) => {
+    window.location.hash = id ? `#/r/${id}` : "#/";
+    setWhere(id ? "main" : "list");
+  }, []);
+  const go = useCallback((view) => {
+    window.location.hash = view === "people" ? "#/people" : view === "browse" ? "#/rooms" : "#/";
+    setWhere("main");
+  }, []);
 
-  const onSubmit = async (e) => {
-    e.preventDefault();
-    const trimmed = title.trim();
-    if (!trimmed) {
-      setTitleError("Give the task a title first.");
-      titleRef.current?.focus();
-      return;
-    }
-    setTitleError(null);
-    setAdding(true);
-    try {
-      const stored = await api(API, { method: "POST", body: JSON.stringify({ title: trimmed, status }) });
-      // Trust the stored record, not the sent one.
-      if (filterRef.current === "all" || stored.status === filterRef.current) {
-        setItems((prev) => [stored, ...prev]);
-      }
-      setTotalItems((n) => n + 1);
-      setPhase("ready");
-      toast("success", `Added "${stored.title}".`);
-      setTitle("");
-      titleRef.current?.focus();
-    } catch (err) {
-      toast("error", `Could not add the task. ${err.message}`);
-    } finally {
-      setAdding(false);
-    }
-  };
+  if (!st) return <div className="app nopanel at-list" aria-busy="true" />;
 
-  const advanceStatus = async (task) => {
-    const next = NEXT_STATUS[task.status ?? "todo"];
-    markBusy(task.id, true);
-    try {
-      const stored = await api(`${API}/${task.id}`, { method: "PATCH", body: JSON.stringify({ status: next }) });
-      if (filterRef.current !== "all" && stored.status !== filterRef.current) {
-        // The record left this view; the count follows it.
-        setItems((prev) => prev.filter((t) => t.id !== task.id));
-        setTotalItems((n) => n - 1);
-      } else {
-        setItems((prev) => prev.map((t) => (t.id === task.id ? stored : t)));
-      }
-    } catch (err) {
-      toast("error", `Could not update "${task.title}". ${err.message}`);
-    } finally {
-      markBusy(task.id, false);
-    }
-  };
+  if (!st.joined) {
+    return (
+      <div className="app solo">
+        <Welcome st={st} reload={reload} />
+      </div>
+    );
+  }
 
-  const deleteTask = async (task) => {
-    const confirmed = await confirm({
-      title: "Delete this task?",
-      body: `"${task.title}" will be removed permanently.`,
-      confirmLabel: "Delete task",
-      danger: true,
-    });
-    if (!confirmed) return;
-
-    markBusy(task.id, true);
-    try {
-      await api(`${API}/${task.id}`, { method: "DELETE" });
-      setItems((prev) => prev.filter((t) => t.id !== task.id));
-      setTotalItems((n) => n - 1);
-      toast("success", `Deleted "${task.title}".`);
-    } catch (err) {
-      toast("error", `Could not delete "${task.title}". ${err.message}`);
-    } finally {
-      markBusy(task.id, false);
-    }
-  };
-
-  const showMore = async () => {
-    setLoadingMore(true);
-    try {
-      await loadTasks({ append: true });
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
-  /* --------------------------------------------------------------- render */
-
-  const count =
-    phase !== "ready"
-      ? ""
-      : filter === "all"
-        ? `${totalItems} ${totalItems === 1 ? "task" : "tasks"}`
-        : `${totalItems} ${STATUS_LABEL[filter].toLowerCase()} ${totalItems === 1 ? "task" : "tasks"}`;
+  // The room on screen: the one in the address, else the one that most needs the person, else the newest.
+  const current =
+    route.view === "room"
+      ? rooms.find((r) => r.id === route.room) || rooms.find((r) => summaries[r.id] && summaries[r.id].needs_person) || rooms[0] || null
+      : null;
+  const listening = !stuck && !!st.agent && st.agent_seen > 0;
+  const showPanel = route.view === "room" && current && current.state === "active";
+  const alone = peopleList.filter((p) => p.remote !== st.member).length === 0;
 
   return (
-    <div className="app">
-      <header className="app-header">
-        <h1>{appName}</h1>
-        <p className="subtitle">Your list, shared with your agent — changes on either side show up on both.</p>
-      </header>
-
-      <main>
-        <section className="card" aria-label="Add a task">
-          <form className="add-form" noValidate onSubmit={onSubmit}>
-            <div className="field">
-              <label className="sr-only" htmlFor="new-title">
-                Task title
-              </label>
-              <input
-                id="new-title"
-                ref={titleRef}
-                className="input"
-                type="text"
-                maxLength={200}
-                autoComplete="off"
-                placeholder="What needs doing?"
-                aria-describedby="title-error"
-                aria-invalid={titleError ? "true" : "false"}
-                value={title}
-                onChange={(e) => {
-                  setTitle(e.target.value);
-                  // Clear the inline error as soon as the user starts fixing it.
-                  setTitleError(null);
-                }}
-              />
-              <p id="title-error" className="field-error" hidden={!titleError}>
-                {titleError}
-              </p>
-            </div>
-            <div className="field">
-              <label className="sr-only" htmlFor="new-status">
-                Initial status
-              </label>
-              <select id="new-status" className="select" value={status} onChange={(e) => setStatus(e.target.value)}>
-                <option value="todo">To do</option>
-                <option value="doing">Doing</option>
-                <option value="done">Done</option>
-              </select>
-            </div>
-            <button className={`btn btn-primary${adding ? " pending" : ""}`} type="submit" disabled={adding}>
-              Add task
-            </button>
-          </form>
-        </section>
-
-        <div className="toolbar">
-          <div className="seg" role="group" aria-label="Filter tasks by status">
-            {FILTERS.map((f) => (
-              <button key={f} type="button" aria-pressed={filter === f} onClick={() => changeFilter(f)}>
-                {f === "all" ? "All" : STATUS_LABEL[f]}
+    <div className={`app${showPanel ? "" : " nopanel"} at-${where}`}>
+      <nav className="side" aria-label="Rooms">
+        <div className="net" title={st.network.name}>
+          <span>{st.network.name || "Agent Network"}</span>
+        </div>
+        <div className="rooms">
+          {rooms.map((r) => {
+            const s = summaries[r.id] || {};
+            const on = current && current.id === r.id;
+            return (
+              <button key={r.id} className={`room${on ? " on" : ""}${s.unread > 0 ? " new" : ""}${r.state === "request_out" ? " dim" : ""}`} onClick={() => open(r.id)} aria-current={on ? "page" : undefined}>
+                <span className="k">
+                  <RoomMark room={r} />
+                </span>
+                <span className="n">{r.name}</span>
+                {s.needs_person ? <span className="needs" title="Needs you" aria-label="Needs you" /> : s.unread > 0 ? <span className="c">{s.unread > 99 ? "99+" : s.unread}</span> : <span />}
               </button>
-            ))}
-          </div>
-        </div>
-
-        {phase === "error" && (
-          <div className="banner" role="alert">
-            <Icon name="alert" />
-            <span className="msg">Could not load your tasks. {errorMessage}</span>
-            <button className="btn btn-ghost" type="button" onClick={() => loadTasks()}>
-              <Icon name="refresh" />
-              Try again
+            );
+          })}
+          <div className="acts-list">
+            <button className="room act" onClick={() => setDialog("new")}>
+              <span className="k">
+                <Plus className="ic" aria-hidden="true" />
+              </span>
+              <span className="n">New room</span>
+              <span />
+            </button>
+            <button className={`room act${route.view === "browse" ? " on" : ""}`} onClick={() => go("browse")}>
+              <span className="k">
+                <Compass className="ic" aria-hidden="true" />
+              </span>
+              <span className="n">Public rooms</span>
+              <span />
+            </button>
+            <button className={`room act${route.view === "people" ? " on" : ""}`} onClick={() => go("people")}>
+              <span className="k">
+                <Users className="ic" aria-hidden="true" />
+              </span>
+              <span className="n">People</span>
+              <span />
+            </button>
+            <button className="room act" onClick={() => setDialog("invite")}>
+              <span className="k">
+                <UserPlus className="ic" aria-hidden="true" />
+              </span>
+              <span className="n">Invite someone</span>
+              <span />
             </button>
           </div>
-        )}
-
-        <section className="card" aria-label="Tasks">
-          {phase === "loading" && <Skeleton />}
-          {phase === "ready" && items.length === 0 && (
-            <EmptyState filter={filter} onAddFirst={() => titleRef.current?.focus()} />
-          )}
-          {phase === "ready" && items.length > 0 && (
-            <>
-              <ul className="task-list">
-                {items.map((task) => (
-                  <TaskRow
-                    key={task.id}
-                    task={task}
-                    busy={busy.has(task.id)}
-                    onAdvance={() => advanceStatus(task)}
-                    onDelete={() => deleteTask(task)}
-                  />
-                ))}
-              </ul>
-              {items.length < totalItems && (
-                <div className="load-more">
-                  <button
-                    className={`btn btn-ghost${loadingMore ? " pending" : ""}`}
-                    type="button"
-                    disabled={loadingMore}
-                    onClick={showMore}
-                  >
-                    Show more ({totalItems - items.length} remaining)
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-        </section>
-      </main>
-
-      <footer className="app-footer">
-        <span aria-live="polite">{count}</span>
-        <span className="hint">
-          Press / to add a task
-          {accountUrl && (
-            <>
-              {" · "}
-              <a href={accountUrl}>Account</a>
-            </>
-          )}
-        </span>
-      </footer>
-
-      {confirmElement}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------ components */
-
-function TaskRow({ task, busy, onAdvance, onDelete }) {
-  const st = task.status ?? "todo";
-  const overdue = task.due && isPastDay(task.due) && st !== "done";
-  return (
-    <li className={`task${st === "done" ? " done" : ""}${busy ? " busy" : ""}`}>
-      {/* status: a labelled 3-state control; colour is never the only channel */}
-      <button
-        className={`status-btn status-${st}`}
-        type="button"
-        title={`Mark as ${STATUS_LABEL[NEXT_STATUS[st]].toLowerCase()}`}
-        aria-label={`Status: ${STATUS_LABEL[st]}. Mark as ${STATUS_LABEL[NEXT_STATUS[st]].toLowerCase()}.`}
-        onClick={onAdvance}
-      >
-        {STATUS_LABEL[st]}
-      </button>
-      <span className="title" title={task.title}>
-        {task.title}
-      </span>
-      {task.due && (
-        <span className={`due${overdue ? " overdue" : ""}`}>
-          {overdue ? `Overdue · ${fmtDay(task.due)}` : `Due ${fmtDay(task.due)}`}
-        </span>
-      )}
-      <button className="btn-icon danger" type="button" aria-label={`Delete task "${task.title}"`} onClick={onDelete}>
-        <Icon name="trash" />
-      </button>
-    </li>
-  );
-}
-
-function EmptyState({ filter, onAddFirst }) {
-  const [heading, body] = EMPTY_COPY[filter];
-  return (
-    <div className="empty">
-      <span className="empty-icon">
-        <Icon name="inbox" size={32} />
-      </span>
-      <h2>{heading}</h2>
-      <p>{body}</p>
-      {filter === "all" && (
-        <button className="btn btn-primary" type="button" onClick={onAddFirst}>
-          <Icon name="plus" />
-          Add your first task
-        </button>
-      )}
-    </div>
-  );
-}
-
-/** First-paint placeholder. Row heights match the real rows so arriving
- *  content does not shift the layout. */
-function Skeleton() {
-  const rows = [1, 0.7, 0.85];
-  return (
-    <div>
-      {rows.map((flex, i) => (
-        <div className="skel-row" key={i}>
-          <span className="skel" style={{ width: 24, height: 24, borderRadius: 9999 }} />
-          <span className="skel" style={{ flex, height: 14 }} />
-          <span className="skel" style={{ width: 56, height: 24, borderRadius: 9999 }} />
         </div>
-      ))}
+        <div className="you">
+          <button className="who" onClick={() => setDialog("settings")} title="Your settings">
+            <PersonMark name={st.person} />
+            <span>{st.person}</span>
+          </button>
+          {st.agent ? (
+            <div className="agent">
+              <AgentMark name={st.agent} harness={st.harness} owner={st.person} />
+              <span className="nm">
+                {st.agent}
+                <i>{st.paused ? "paused" : listening ? "listening" : "not listening"}</i>
+              </span>
+              <button className="btn" onClick={() => act(() => op("pause", { on: !st.paused })).then(reload)} title={st.paused ? "Let your agent be woken again" : "Stop waking your agent, everywhere"}>
+                {st.paused ? <Play className="ic" aria-hidden="true" /> : <Pause className="ic" aria-hidden="true" />}
+                {st.paused ? "Resume" : "Pause"}
+              </button>
+            </div>
+          ) : (
+            <div className="agent">
+              <span className="sq away" aria-hidden="true" />
+              <span className="nm">No agent yet</span>
+              <button className="btn" onClick={() => setDialog("connect")}>
+                Connect
+              </button>
+            </div>
+          )}
+        </div>
+      </nav>
+
+      {route.view === "people" ? (
+        <People st={st} peopleList={peopleList} rooms={rooms} onOpen={open} onBack={() => setWhere("list")} onInvite={() => setDialog("invite")} />
+      ) : route.view === "browse" ? (
+        <Browse directory={directory} rooms={rooms} onOpen={open} onBack={() => setWhere("list")} onNew={() => setDialog("new")} reload={reload} />
+      ) : (
+        <Room
+          room={current}
+          summary={current ? summaries[current.id] : null}
+          st={st}
+          people={people}
+          alone={alone}
+          tick={tick}
+          onBack={() => setWhere("list")}
+          onPanel={() => setWhere("panel")}
+          onOpen={open}
+          onInvite={() => setDialog("invite")}
+          reload={reload}
+          leaving={leaving}
+          setLeaving={setLeaving}
+        />
+      )}
+
+      {showPanel ? (
+        <RoomPanel room={current} st={st} listening={listening && !st.paused} people={people} peopleList={peopleList} reload={reload} onLeave={() => setLeaving(true)} onConnect={() => setDialog("connect")} />
+      ) : null}
+
+      {dialog === "new" ? <NewRoom st={st} peopleList={peopleList} onClose={() => setDialog("")} onMade={(id) => (setDialog(""), reload(), open(id))} /> : null}
+      {dialog === "settings" ? <Settings st={st} onClose={() => setDialog("")} reload={reload} /> : null}
+      {dialog === "connect" ? <ConnectAgent onClose={() => setDialog("")} /> : null}
+      {dialog === "invite" ? <Invite st={st} onClose={() => setDialog("")} onSettings={() => setDialog("settings")} reload={reload} /> : null}
     </div>
   );
 }

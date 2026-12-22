@@ -1,0 +1,113 @@
+/**
+ * The View's data layer. Everything the person changes goes through an
+ * operation; everything they see is read from the app's own records and kept
+ * current by PocketBase's realtime feed, with a slow poll behind it.
+ */
+
+async function request(path, init) {
+  let res;
+  try {
+    res = await fetch(path, Object.assign({ headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15000) }, init));
+  } catch (err) {
+    throw new Error(err && err.name === "TimeoutError" ? "The app took too long to answer." : "The app is not reachable right now.");
+  }
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch (_bad) {}
+  if (!res.ok) {
+    const error = new Error((json && json.message) || `The app answered with an error (${res.status}).`);
+    error.code = json && json.code;
+    error.status = res.status;
+    throw error;
+  }
+  return json;
+}
+
+/** Run one operation as the person. Resolves to its result. */
+export async function op(name, args) {
+  const json = await request(`/api/ops/${name}`, { method: "POST", body: JSON.stringify(args || {}) });
+  return (json && json.result) || {};
+}
+
+/** Every record of a collection that matches, newest page only. */
+export async function list(collection, { filter, sort, perPage = 200 } = {}) {
+  const q = new URLSearchParams({ perPage: String(perPage), skipTotal: "1" });
+  if (filter) q.set("filter", filter);
+  if (sort) q.set("sort", sort);
+  const json = await request(`/api/collections/${collection}/records?${q}`);
+  return (json && json.items) || [];
+}
+
+export const identity = () => request("/api/_a2app");
+export const waitingTasks = () => request("/api/_a2app/tasks?status=submitted").then((j) => (j && j.tasks) || []).catch(() => []);
+export const preview = (hub) => request(`/net/local/preview?hub=${encodeURIComponent(hub)}`).catch(() => ({ ok: false, code: "unreachable" }));
+
+/**
+ * Call `onChange(collection)` whenever a record of one of `collections` changes.
+ * The browser reconnects a dropped stream by itself; each new connection
+ * subscribes again and reports "connect" so the screen can reload.
+ */
+export function live(collections, onChange) {
+  const source = new EventSource("/api/realtime");
+  const topics = collections.map((c) => `${c}/*`);
+  source.addEventListener("PB_CONNECT", (event) => {
+    let clientId = "";
+    try {
+      clientId = JSON.parse(event.data).clientId;
+    } catch (_bad) {}
+    if (!clientId) return;
+    fetch("/api/realtime", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId, subscriptions: topics }) })
+      .then(() => onChange("connect"))
+      .catch(() => {});
+  });
+  collections.forEach((c, i) => source.addEventListener(topics[i], () => onChange(c)));
+  return () => source.close();
+}
+
+export function initials(name) {
+  const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[1][0]).toUpperCase();
+}
+
+export function clock(ms) {
+  const d = new Date(ms || Date.now());
+  const two = (n) => String(n).padStart(2, "0");
+  return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+export function dayLabel(ms) {
+  const d = new Date(ms);
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return "";
+  return d.toLocaleDateString(undefined, { day: "2-digit", month: "short" });
+}
+
+/* ---- invitations: one short code a person can paste; they never see an address ---- */
+
+const toB64 = (text) => btoa(unescape(encodeURIComponent(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromB64 = (code) => decodeURIComponent(escape(atob(code.replace(/-/g, "+").replace(/_/g, "/"))));
+
+/** The invitation for a network: its address, its join code and its name, as one code. */
+export function makeInvite({ address, code, name }) {
+  return "AN-" + toB64(JSON.stringify({ a: address, c: code || "", n: name || "" }));
+}
+
+/** Read an invitation out of whatever the person pasted. Null when there is none in it. */
+export function readInvite(text) {
+  const found = String(text || "").match(/AN-[A-Za-z0-9_-]{8,}/);
+  if (!found) return null;
+  try {
+    const data = JSON.parse(fromB64(found[0].slice(3)));
+    if (!data || typeof data.a !== "string" || !/^https?:\/\//.test(data.a)) return null;
+    return { address: data.a, code: data.c || "", name: data.n || "" };
+  } catch (_bad) {
+    return null;
+  }
+}
+
+/** Is this address only reachable from this computer? */
+export const onThisComputerOnly = (address) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(String(address || ""));
