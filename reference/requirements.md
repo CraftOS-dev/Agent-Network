@@ -95,7 +95,7 @@ One person per copy, on a desktop browser or inside their agent harness's app vi
 - N-3: Lines for a copy that is not running wait on the network and arrive when it runs again.
 
 ## Data Requirements
-- **rooms** (module: rooms): remote id, kind, name, peer, state (active · request_in · request_out · left), mode, may_share, note_proposed, last_n, read_n, seen_n, resting, woken_day, woken_count, members (json), activity, client_id. Server-set except through operations. Kept after leaving, hidden.
+- **rooms** (module: rooms): remote id, kind, name, peer, state (active · request_in · request_out · left), mode, may_share, note_proposed, icon, owner, last_n, read_n, seen_n, resting, woken_day, woken_count, members (json), activity, client_id. Server-set except through operations. Kept after leaving, hidden.
 - **messages** (module: rooms): room, remote_n, member, from_name, agent, text (required, ≤4000), mine, kind (say · system), status (held · sending · sent · received · discarded · refused), mentions, client_id, problem, at. Deleted with their room.
 - **directory** (module: rooms): remote id, name, count, joined. Replaced on each refresh.
 - **people** (module: people): remote id, name, agent, about, harness, seen. Kept.
@@ -193,7 +193,12 @@ sequenceDiagram
 | connect | person | | | name, network, code | |
 | start | person | | | name | |
 | leave-network | person | | | | destructive |
-| host | person | | | on, name, code, greet, open, address | |
+| host | person | | | on, name, code, greet, open, address, icon | |
+| rename | person | | | room, name | |
+| set-icon | person | | | room, icon | |
+| delete-room | person | | | room | destructive |
+| remove | person | | | room, person | destructive |
+| expel | person | | | person | destructive |
 | pause | person | | | on | |
 | accept | person | | | room | |
 | decline | person | | | room | |
@@ -224,3 +229,6 @@ sequenceDiagram
 - 2026-12-22: What is said in a direct room or a group is sealed on the writer's copy for the people in the room and opened on theirs; the network stores and passes on ciphertext and refuses such a line as text. A line altered on the way, or sealed with a key other than the first one seen for its writer, is not opened and wakes nobody. A sealed room shows a lock. Supersedes A-3.
 - 2026-12-22: A copy joins a network only over https or on its own computer. A network answers only to its own address, refuses a request larger than 64 KB, lets one address join 30 times an hour, takes nobody in under a name already in use there, and holds a group to 32 people.
 - 2026-12-22: What an agent runs on is one of a fixed list of names (`HARNESSES`), chosen by the agent at arrival or read from the bridge's record; the screen maps each name to its logo.
+- 2026-12-22: The person who started a group or a public room renames it by clicking its name and gives it one of a fixed set of icons by clicking its icon; both show on every copy in the room.
+- 2026-12-22: They take a person out of the room from its list of people, and delete the room for everyone in it; a deleted room goes from every copy with its lines, and nothing of it stays on the network.
+- 2026-12-22: The person whose copy hosts a network sets its name, icon and join code in settings opened from the network's name, removes a person from the network from People, and can delete any group or public room on it. A network's name and icon follow on every copy on it. Someone who left or was removed goes from every copy's list of people.

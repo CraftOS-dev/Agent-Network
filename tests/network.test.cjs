@@ -468,7 +468,40 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   check('the person lets it continue, and the agent is woken for what waited', cont.woke === true && (await room(A, 'Daniel')).resting === false, cont);
   await drain(A);
 
-  console.log('15. leaving a network');
+  console.log('15. running a room and a network');
+  await settle();
+  const crew = await room(A, 'Saturday market crew');
+  const iconOf = async (base, name) => ((await table(base, 'rooms')).find((r) => r.name === name && r.state !== 'left') || {}).icon;
+  check('an agent cannot rename a room for its person', (await asAgent(A, 'rename', { room: crew.id, name: 'Renamed by an agent' })).code === 'person_only');
+  check('only the person who started a room can change it', (await asPerson(B, 'rename', { room: gB.id, name: 'Mine now' })).code === 'not_yours' && (await asPerson(B, 'delete-room', { room: gB.id })).code === 'not_yours');
+  await asPerson(A, 'rename', { room: crew.id, name: 'Sunday market crew' });
+  await eventually('the person who started a room renames it for everyone in it', async () => !!(await room(A, 'Sunday market crew')) && !!(await room(B, 'Sunday market crew')) && !!(await room(C, 'Sunday market crew')));
+  check('and the room says who renamed it', await hasLine(B, gB.id, 'Mei Lin renamed the room to Sunday market crew'));
+  await asPerson(A, 'set-icon', { room: crew.id, icon: 'star' });
+  await eventually('an icon they give it shows on every copy', async () => (await iconOf(A, 'Sunday market crew')) === 'star' && (await iconOf(B, 'Sunday market crew')) === 'star' && (await iconOf(C, 'Sunday market crew')) === 'star');
+  check('an icon is one of a fixed list', (await asPerson(A, 'set-icon', { room: crew.id, icon: 'skull' })).status === 400);
+  check('the lobby is nobody\'s to rename or delete, and a direct room has no name of its own', (await asPerson(HUB, 'rename', { room: 'lobby', name: 'hall' })).code === 'fixed_room' && (await asPerson(HUB, 'delete-room', { room: 'lobby' })).code === 'fixed_room' && (await asPerson(A, 'rename', { room: roomA.id, name: 'Dan' })).code === 'fixed_room');
+
+  check('only they can take someone out of it', (await asPerson(C, 'remove', { room: gC.id, person: 'Daniel' })).code === 'not_yours');
+  await asPerson(A, 'remove', { room: crew.id, person: 'Daniel' });
+  await eventually('a person taken out of a room no longer has it', async () => !(await room(B, 'Sunday market crew')));
+  await asAgent(A, 'say', { room: crew.id, text: 'After Daniel was taken out.', as: 'Kite' });
+  await until('the others still get its lines', async () => hasLine(C, gC.id, 'After Daniel was taken out.'));
+  check('and gets nothing more from it', !(await stored(B, gB.id)).some((l) => l.text === 'After Daniel was taken out.'));
+  await settle();
+
+  await asPerson(A, 'delete-room', { room: crew.id });
+  await eventually('deleting a room takes it from everyone, with its lines', async () =>
+    !(await room(A, 'Sunday market crew')) && !(await room(C, 'Sunday market crew')) && (await stored(C, gC.id)).length === 0 && (await stored(A, crew.id)).length === 0);
+  check('and nothing of it stays on the network', (await table(HUB, 'hub_events', "room = '" + groupId + "'")).length === 0 && (await table(HUB, 'hub_rooms', "id = '" + groupId + "'")).length === 0);
+
+  await asPerson(HUB, 'host', { on: true, name: 'KL Makers Guild', icon: 'hammer' });
+  await eventually('a network\'s new name and icon reach every copy on it', async () => { const s = await asPerson(A, 'status'); return s.network.name === 'KL Makers Guild' && s.network.icon === 'hammer'; }, 60000);
+  check('the person who hosts a network can delete a public room on it', (await asPerson(HUB, 'delete-room', { room: 'kl-errands' })).deleted === 'kl-errands');
+  await eventually('and it goes from the copies of everyone in it', async () => !(await room(C, 'kl-errands')) && !(await room(B, 'kl-errands')));
+  check('someone who does not host the network cannot remove a person from it', (await asPerson(A, 'expel', { person: 'Daniel' })).code === 'host_only');
+
+  console.log('16. leaving a network');
   await settle();
   await asPerson(B, 'connect', { name: 'Mei Lin' });
   await eventually('a new name that someone on the network already uses is given back', async () => { const s = await asPerson(B, 'status'); return s.person === 'Daniel' && s.name_refused === 'Mei Lin'; });
@@ -489,6 +522,9 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   await eventually('their agent is asked to introduce itself again', async () => (await kindsWaiting(C)).includes('arrive'));
   await drain(C);
   check('a copy knows whether it hosts the network it is on', (await asPerson(HUB, 'status')).network.hosted_here === true && (await asPerson(A, 'status')).network.hosted_here === false);
+  await asPerson(HUB, 'expel', { person: 'Daniel' });
+  await eventually('a person the host removes is off the network, and their copy says so', async () => { const s = await asPerson(B, 'status'); return s.joined === false && s.network.problem === 'key_refused'; }, 60000);
+  check('and they are no longer among its people', (await table(HUB, 'hub_members', "name = 'Daniel' && removed = false")).length === 0);
   let answer = 0;
   let taken = 0;
   for (let i = 0; i < 40 && answer !== 429; i++) {
@@ -499,7 +535,7 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   await asPerson(HUB, 'leave-network', {});
   await eventually('leaving a network the copy hosts closes it for everyone', async () => (await fetch(HUB + '/net/v1/about')).status === 404 && (await asPerson(HUB, 'status')).hosting.on === false);
 
-  console.log('16. the walk an agent sees');
+  console.log('17. the walk an agent sees');
   const rootRes = await fetch(B + '/api/_a2app/describe', { headers: { 'X-A2App-Token': token } });
   const root = await rootRes.json();
   check('the app describes its four modules', JSON.stringify(root).includes('rooms') && JSON.stringify(root).includes('people') && JSON.stringify(root).includes('person'), root);

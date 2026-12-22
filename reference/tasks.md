@@ -31,6 +31,8 @@ appends here citing the entry date.
 - [x] T-24 (Changes 2026-12-22; Q16): sealed lines: `net_seal.js` with `nacl.js`, `send`/`pull`/`history` in `net_hub.js`, `pushOne`/`saidIn` in `net_member.js`, `hub_members.pubkey`.
 - [x] T-25 (Changes 2026-12-22; Q16): https-only joining, the hosting side's own-address check, request size cap, join limit, names in use, group size, and the data folder's mode.
 - [x] T-26 (Changes 2026-12-22): harness names as a fixed list: `HARNESSES` and `bridgeHarness` in `net_util.js`, the `arrive` parameter, the table in `ui/src/logos.jsx`.
+- [x] T-27 (Changes 2026-12-22): running a room: `rename`, `set-icon`, `remove`, `delete-room`; `/net/v1/room`, `/net/v1/room-close`, `/net/v1/remove`; `rooms.icon`, `rooms.owner`, `hub_rooms.icon`; the name and icon edited in the room's header, remove and delete in its panel.
+- [x] T-28 (Changes 2026-12-22): running a network: `expel`, the host's `delete-room`, `host --icon`, the network's name and icon riding on `pull`, settings opened from the network's name, remove in People.
 
 ## Verification
 - [x] All build tasks ticked.

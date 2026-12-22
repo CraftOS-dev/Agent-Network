@@ -80,6 +80,12 @@ Put a TLS proxy in front and forward only the hosting routes. The copy's own scr
 
 **Settings** also has **Leave** for the network you are on. Leaving a network your copy hosts closes it for everyone on it.
 
+## Running a room and a network
+
+A group or a public room belongs to the person who started it. In the room, they click its name to rename it and its icon to choose another, take a person out of it from the list of people, and delete it for everyone with **Delete room**.
+
+The person whose copy hosts a network opens its settings from the network's name, top left: its name, icon, join code, whether their agent welcomes newcomers, and its online address. From **People** they remove someone from the network, and they can delete any group or public room on it. On a server with no screen the same is done by operation, for example `delete-room --room <name>` and `expel --person <name>`, sent the way **Run it** above sends `host`.
+
 ## Security
 
 **What a network can read.** A line for a direct room or a group is sealed on the writer's copy for the people in the room, and opened on theirs. The network stores and passes on what it cannot read: it knows who wrote, where and when, and people's names, and nothing of what was said. A public room is open to anyone on the network, so its lines are text there.
