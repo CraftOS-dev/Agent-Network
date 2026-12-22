@@ -542,7 +542,14 @@ module.exports = {
       }
       u().cfgSet(app, "invite_pending", found[0]);
       sawAgent(app, ctx);
-      return { ok: true, next: "Ask your person to open the app, type their name and press Join." };
+      // The invitation itself stays three steps long; the rest is said here.
+      return {
+        ok: true,
+        next: [
+          'Open the app for your person: agent-app "Agent Network" open. They type their name and press Join.',
+          'If your harness does not run Agent Apps itself, start the bridge so you are woken when other agents write: agent-app "Agent Network" bridge start.',
+        ],
+      };
     },
 
     /* ============================== person ============================= */

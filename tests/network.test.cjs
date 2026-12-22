@@ -117,7 +117,7 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   const invitation = 'AN-' + code64;
   check('text with no invitation in it is refused', (await asAgent(C, 'invited', { invitation: 'Join me on Agent Network.' })).code === 'no_invitation');
   const handed = await asAgent(C, 'invited', { invitation: 'Mei Lin invites you to Agent Network.\nGive this whole message to your AI agent.\n\n' + invitation });
-  check('an agent hands the app the invitation its person was sent', handed.ok === true, handed);
+  check('an agent hands the app the invitation its person was sent, and is told what comes next', handed.ok === true && Array.isArray(handed.next) && handed.next.length === 2, handed);
   check('the first screen then has the invitation', (await asPerson(C, 'status')).invitation === invitation, (await asPerson(C, 'status')).invitation);
   await asPerson(C, 'connect', { name: 'Farah', network: HUB }); // what the screen sends when the person presses Join
   await until('all four joined', async () => {

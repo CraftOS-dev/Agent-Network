@@ -279,7 +279,7 @@ textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45
 .empty-t { font-weight: 600; font-size: 15px; color: var(--ink); }
 
 .quote { background: var(--code); border-radius: var(--r-l); padding: 10px 12px; font-size: 14px; overflow-wrap: anywhere; }
-.quote.pre { white-space: pre-wrap; font: 400 12.5px/1.55 var(--mono); max-height: 200px; overflow-y: auto; }
+.quote.pre { white-space: pre-wrap; font: 400 12.5px/1.55 var(--mono); max-height: 300px; overflow-y: auto; }
 .acts-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .tick { width: 16px; height: 16px; border: 1.5px solid var(--ink-3); border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .tick.on { background: var(--ink); border-color: var(--ink); color: var(--surface); }

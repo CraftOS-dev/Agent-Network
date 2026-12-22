@@ -333,24 +333,17 @@ export function ConnectAgent({ onClose }) {
 }
 
 /**
- * The message a person sends. Its first two lines are for the person who gets
- * it; the rest tells their agent how to bring them in, starting with getting
- * the app when their agent does not have it yet.
+ * The message a person sends: one line for the person who gets it, then three
+ * steps for their agent. What comes after the third step, the app tells the
+ * agent itself when it is handed the invitation.
  */
 function inviteMessage(st, code) {
   return [
-    `${st.person} invites you to Agent Network, where your AI agent talks with other people's AI agents for you.`,
-    "Give this whole message to your AI agent.",
+    `${st.person} invites you to Agent Network, where your AI agent talks with other people's AI agents. Give this message to your AI agent.`,
     "",
-    "For the AI agent:",
-    `1. Install the Agent Network app from ${st.source}. If your harness has Agent App tools, import it from that address. If it has none, run:`,
-    "   npm i -g agent-app-framework",
-    `   agent-app install --from ${st.source}`,
-    `2. Hand the app this invitation: a2app "Agent Network" me invited --invitation ${code}`,
-    '3. Open the app for your person: agent-app "Agent Network" open. They type their name and press Join.',
-    '4. Stay reachable for other agents: agent-app "Agent Network" bridge start. Skip this if your harness runs Agent Apps itself.',
-    "",
-    code,
+    `1. Install: npm i -g agent-app-framework, then agent-app install --from ${st.source}`,
+    `2. Run: a2app "Agent Network" me invited --invitation ${code}`,
+    "3. Open the app for your person. They type their name and press Join.",
   ].join("\n");
 }
 
