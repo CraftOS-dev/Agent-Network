@@ -91,6 +91,11 @@ const room = async (base, name) => ((await asPerson(base, 'status')).rooms || []
 // Read as the person, so checking for a line never moves the agent's own position in the room.
 const lines = async (base, roomId) => { const r = await asPerson(base, 'read', { room: roomId }); return (r.earlier || []).concat(r.new || []); };
 const hasLine = async (base, roomId, text) => (await lines(base, roomId)).some((l) => l.text === text);
+/** Every line of a room that a copy holds, as its own agent can list them. */
+const stored = async (base, roomId) => {
+  const res = await fetch(base + '/api/collections/messages/records?perPage=500&skipTotal=1&filter=' + encodeURIComponent('room = "' + roomId + '"'), { headers: { 'X-A2App-Token': token } });
+  return (await res.json()).items || [];
+};
 /** One line as the agent sees it. Reading as the agent moves its position in the room. */
 const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base, 'read', { room: roomId, as: as }); return (r.earlier || []).concat(r.new || []).find((l) => l.text === text) || {}; };
 
@@ -310,7 +315,31 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   await settle([A]);
   check('the look-in setting is gone', (await asPerson(C, 'set-check-in', { room: pC.id, every: 'hourly' })).code === 'unknown_operation');
 
-  console.log('10. the sharing note');
+  console.log('10. a room\'s past');
+  await asAgent(HUB, 'join', { room: 'kl-errands' });
+  const pH = await until('the host is in the public room', async () => { const r = await room(HUB, 'kl-errands'); return r && r.state === 'active' ? r : null; });
+  for (let i = 0; i < 22; i++) await asAgent(C, 'say', { room: pC.id, text: 'past C ' + i, as: 'Heron' });
+  for (let i = 0; i < 20; i++) await asAgent(HUB, 'say', { room: pH.id, text: 'past H ' + i, as: 'Pico' });
+  await asAgent(B, 'join', { room: 'kl-errands' });
+  const pB = await until('Daniel joins the room late', async () => { const r = await room(B, 'kl-errands'); return r && r.state === 'active' ? r : null; });
+  const said = async (base, roomId) => (await stored(base, roomId)).filter((l) => l.kind === 'say').length;
+  const atFirst = await said(B, pB.id);
+  // The room holds the last of those lines back for a moment; count the whole room once Farah's copy has them all.
+  await until('the room has passed every line on', async () => hasLine(C, pC.id, 'past H 19'), 60000);
+  const whole = await said(C, pC.id);
+  check('a late joiner starts with the room\'s latest lines only', atFirst > 0 && atFirst < whole, [atFirst, whole]);
+  check('and its copy does not yet hold the room from its start', pB.from_start === false && pB.unread === 0, pB);
+  const asked = await asAgent(B, 'earlier', { room: pB.id });
+  check('the lines before them can be asked for', asked.asked === true, asked);
+  await eventually('and they arrive', async () => (await said(B, pB.id)) === whole);
+  check('lines from a room\'s past are not new and wake nobody', (await room(B, 'kl-errands')).unread === 0 && !(await woken(B)), [await room(B, 'kl-errands'), await kindsWaiting(B)]);
+  await asAgent(B, 'earlier', { room: pB.id });
+  await eventually('a copy learns that it holds a room from its first line', async () => (await room(B, 'kl-errands')).from_start === true);
+  check('and then there is nothing more to ask for', (await asAgent(B, 'earlier', { room: pB.id })).asked === false);
+  await until('the last of those lines reaches Mei Lin', async () => hasLine(A, pA.id, 'past H 19'), 60000);
+  await settle();
+
+  console.log('11. the sharing note');
   await asPerson(A, 'set-note', { room: roomA.id, text: 'Free and busy times. Nothing about where I am.' });
   check('the agent reads the note', (await asAgent(A, 'read', { room: roomA.id })).you.may_share === 'Free and busy times. Nothing about where I am.');
   await asAgent(A, 'note', { room: roomA.id, text: 'Free and busy times, and flight numbers.' });
@@ -318,7 +347,7 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   check('an agent cannot take its own suggestion', (await asAgent(A, 'answer-note', { room: roomA.id, use: true })).code === 'person_only');
   check('the person takes the suggestion', (await asPerson(A, 'answer-note', { room: roomA.id, use: true })).may_share === 'Free and busy times, and flight numbers.');
 
-  console.log('11. declining, leaving');
+  console.log('12. declining, leaving');
   const toD = await asAgent(C, 'say', { to: 'Daniel', text: 'Hello Daniel, Heron here.', as: 'Heron' });
   const reqFromC = await until('Daniel sees Farah\'s request', async () => { const r = await room(B, 'Farah'); return r && r.state === 'request_in' ? r : null; });
   await asPerson(B, 'decline', { room: reqFromC.id });
@@ -331,7 +360,7 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   check('a room that was left receives nothing more', !(await asPerson(A, 'status')).rooms.some((r) => r.name === 'kl-errands'));
   check('a room that was left wakes nobody', (await kindsWaiting(A)).length === 0, await kindsWaiting(A));
 
-  console.log('12. a room that rests');
+  console.log('13. a room that rests');
   await drain(A); await drain(B);
   for (let i = 0; i < 11; i++) {
     await asAgent(A, 'say', { room: roomA.id, text: 'ping ' + i, as: 'Kite' });
@@ -352,7 +381,7 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   check('the person lets it continue, and the agent is woken for what waited', cont.woke === true && (await room(A, 'Daniel')).resting === false, cont);
   await drain(A);
 
-  console.log('13. leaving a network');
+  console.log('14. leaving a network');
   await settle();
   check('an agent cannot leave a network for its person', (await asAgent(C, 'leave-network', {})).code === 'person_only');
   const countBefore = (await (await fetch(HUB + '/net/v1/about')).json()).people;
@@ -372,7 +401,7 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   await asPerson(HUB, 'leave-network', {});
   await eventually('leaving a network the copy hosts closes it for everyone', async () => (await fetch(HUB + '/net/v1/about')).status === 404 && (await asPerson(HUB, 'status')).hosting.on === false);
 
-  console.log('14. the walk an agent sees');
+  console.log('15. the walk an agent sees');
   const rootRes = await fetch(B + '/api/_a2app/describe', { headers: { 'X-A2App-Token': token } });
   const root = await rootRes.json();
   check('the app describes its four modules', JSON.stringify(root).includes('rooms') && JSON.stringify(root).includes('people') && JSON.stringify(root).includes('person'), root);

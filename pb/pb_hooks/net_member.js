@@ -253,14 +253,17 @@ function applyEvents(app, events, me, after) {
   return { last: last, wake: Object.keys(wake), fresh: Object.keys(fresh) };
 }
 
-/** A room this person has just entered: mirror its recent lines, waking nobody. */
-function bringHistory(app, roomId, me) {
-  const room = util.byId(app, "rooms", roomId);
-  if (!room || !room.getString("remote")) return;
-  const res = call(app, "GET", "/net/v1/history?room=" + room.getString("remote"));
-  if (res.status !== 200 || !res.json) return;
+/**
+ * Mirror a stretch of a room's past, waking nobody: its latest lines, or the
+ * ones before `before`. Returns the highest n it saw, or null when the network
+ * did not answer. A stretch with nothing in it means this copy now holds the
+ * room from its first line, which is remembered so the screen can say so.
+ */
+function mirrorPast(app, room, me, before) {
+  const res = call(app, "GET", "/net/v1/history?room=" + room.getString("remote") + (before ? "&before=" + before : ""));
+  if (res.status !== 200 || !res.json) return null;
   const lines = res.json.lines || [];
-  let top = room.getInt("last_n");
+  let top = 0;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
     if (line.member === me && line.type === "message" && !mirrored(app, line.n)) {
@@ -278,7 +281,18 @@ function bringHistory(app, roomId, me) {
     }
     if (line.n > top) top = line.n;
   }
+  if (lines.length === 0) util.cfgSet(app, "start:" + room.id, "1");
+  return top;
+}
+
+/** A room this person has just entered: mirror its recent lines. */
+function bringHistory(app, roomId, me) {
+  const room = util.byId(app, "rooms", roomId);
+  if (!room || !room.getString("remote")) return;
+  const seen = mirrorPast(app, room, me, 0);
+  if (seen === null) return;
   // What was already there when they walked in is not unread.
+  const top = Math.max(seen, room.getInt("last_n"));
   room.set("last_n", top);
   room.set("read_n", top);
   room.set("seen_n", top);
@@ -354,6 +368,13 @@ function runAction(app, row) {
   } else if (action === "join") {
     res = call(app, "POST", "/net/v1/join-room", { room: p.remote });
     if (res.status === 200) util.cfgSet(app, "directory_at", 0);
+  } else if (action === "earlier") {
+    // The person scrolled back past what this copy holds: bring the stretch before it.
+    const room = util.byId(app, "rooms", p.room);
+    if (!room || !room.getString("remote")) return "drop";
+    const oldest = app.findRecordsByFilter("messages", "room = {:r} && remote_n > 0", "remote_n", 1, 0, { r: room.id });
+    if (mirrorPast(app, room, util.cfgGet(app, "member"), oldest.length > 0 ? oldest[0].getInt("remote_n") : 0) === null) return "stop";
+    return "done";
   } else {
     return "drop";
   }
@@ -406,6 +427,7 @@ function leaveNetwork(app) {
     keys.push("host_on", "host_name", "host_code", "host_greet", "host_open", "host_public");
   }
   for (let i = 0; i < tables.length; i++) app.db().newQuery("DELETE FROM " + tables[i]).execute();
+  app.db().newQuery("DELETE FROM net_config WHERE k LIKE 'start:%'").execute();
   for (let i = 0; i < keys.length; i++) util.cfgSet(app, keys[i], "");
 }
 
@@ -472,8 +494,17 @@ function refreshDirectory(app) {
 
 /* ------------------------------------------------------------------ loop */
 
+/** What this copy's agent runs on, learned from the bridge that starts it, for its mark on everyone's screen. */
+function noteHarness(app) {
+  const seen = util.bridgeHarness();
+  if (!seen || seen === util.cfgGet(app, "harness")) return;
+  util.cfgSet(app, "harness", seen);
+  util.cfgSet(app, "profile_dirty", "1");
+}
+
 /** One round. Returns true when something moved. */
 function syncOnce(app) {
+  noteHarness(app);
   if (!flush(app)) return false;
   const me = util.cfgGet(app, "member");
   let moved = false;

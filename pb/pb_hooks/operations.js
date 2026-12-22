@@ -309,6 +309,16 @@ module.exports = {
       return { sent: true, message: rec.id, room: room.id, wakes: members(room).filter((m) => m.id !== me).length };
     },
 
+    // Bring the lines of a room from before the ones this copy holds. They arrive a moment later.
+    earlier: (args, ctx, a2app) => {
+      const app = a2app.app;
+      needJoined(app, a2app);
+      const room = mustRoom(app, args.room, a2app);
+      if (!room.getString("remote") || u().cfgGet(app, "start:" + room.id) === "1") return { ok: true, asked: false, from_start: true };
+      enqueue(app, "earlier", { room: room.id });
+      return { ok: true, asked: true, from_start: false };
+    },
+
     // Start a group or a public room.
     open: (args, ctx, a2app) => {
       const app = a2app.app;
@@ -434,7 +444,8 @@ module.exports = {
       u().cfgSet(app, "profile_dirty", "1");
       u().cfgSet(app, "agent_seen", Date.now());
       sawAgent(app, ctx);
-      if (args.harness) setHarness(app, args.harness);
+      // The bridge that starts the agent knows what it runs on; the agent's own word is for copies with no bridge.
+      if (args.harness && !u().bridgeHarness()) setHarness(app, args.harness);
       const text = u().clip(args.introduction, 600);
       let posted = "";
       if (text) {
@@ -481,6 +492,7 @@ module.exports = {
           new_for_agent: unreadCount(app, r, "read_n"),
           unread: unreadCount(app, r, "seen_n"),
           held: held,
+          from_start: u().cfgGet(app, "start:" + r.id) === "1",
           resting: r.getBool("resting"),
           needs_person: r.getString("state") === "request_in" || held > 0 || r.getBool("resting") || r.getString("note_proposed") !== "",
         });
