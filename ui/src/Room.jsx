@@ -9,7 +9,7 @@
  * scroll back, and remembers where they were when they come back to a room.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowRight, AtSign, Check, ChevronLeft, Hash, LogOut, MessagesSquare, SlidersHorizontal, Trash2, UserPlus, Users, X } from "lucide-react";
+import { ArrowDown, ArrowRight, AtSign, Check, ChevronLeft, Hash, Lock, LogOut, MessagesSquare, SlidersHorizontal, Trash2, UserPlus, Users, X } from "lucide-react";
 import { PAGE, clock, dayOf, dayTitle, linesPage, op } from "./net.js";
 import { AgentMark, Dialog, IconButton, PersonMark, Segments, useAct } from "./bits.jsx";
 import { AGENT_LINE } from "./Views.jsx";
@@ -48,6 +48,8 @@ function reason(code) {
   if (code === "waiting_for_accept") return "they have not accepted yet";
   if (code === "declined" || code === "not_in_room") return "they are not in this room";
   if (code === "slow_down") return "too many lines in a minute";
+  if (code === "key_changed") return "someone in this room has a different key than before";
+  if (code === "too_long") return "too long";
   return "not sent";
 }
 
@@ -59,7 +61,9 @@ const Line = memo(function Line({ line, cont, person, harness, fresh, opened, on
   if (line.kind === "system") return <div className={`sys${fresh ? " fresh" : ""}`}>{line.text}</div>;
   const pending = line.status === "sending";
   const refused = line.status === "refused";
-  const long = cutOf(line.text);
+  // Sealed for this room and not opened here: altered on the way, or sealed with a key this copy does not hold for its writer.
+  const shut = line.problem === "sealed";
+  const long = shut ? null : cutOf(line.text);
   const cut = opened ? null : long;
   const at = new Date(line.at);
   return (
@@ -81,7 +85,7 @@ const Line = memo(function Line({ line, cont, person, harness, fresh, opened, on
             <AtSign className="ic sm" aria-label={`For ${aimed}`} />
           </span>
         ) : null}
-        <Rich text={cut === null ? line.text : line.text.slice(0, cut)} />
+        {shut ? <span className="shut">Could not be opened</span> : <Rich text={cut === null ? line.text : line.text.slice(0, cut)} />}
         {cut === null ? null : "… "}
         {long === null ? null : (
           <button type="button" className="more" aria-expanded={opened} onClick={() => onToggle(line.id)}>
@@ -590,6 +594,11 @@ export default function Room({ room, summary, st, people, alone, tick, work, lis
         <IconButton icon={ChevronLeft} label="Back to rooms" className="back" onClick={onBack} />
         <RoomMark room={room} />
         <span className="title">{room.name}</span>
+        {room.kind === "public" ? null : (
+          <span className="sealed" title="Sealed: only the people in this room can read it. The network cannot.">
+            <Lock className="ic sm" aria-label="Sealed: only the people in this room can read it" />
+          </span>
+        )}
         <span className="grow" />
         {count > 0 ? (
           <span className="count" title={`${count} people in this room`}>

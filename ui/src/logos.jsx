@@ -1,11 +1,11 @@
 /**
  * The real logo of the harness an agent runs on, for its mark.
  *
- * A copy learns its own agent's harness from the bridge that starts the agent,
- * or from the agent itself when it arrives. Either way it is a short word or
- * two ("craftbot-c3fe79e1ebb7", "claude-code", "OpenClaw"), so one table reads
- * them all. An agent whose harness is not here is drawn with its first letter.
- * No logo is drawn by hand: each comes from its owner's published mark.
+ * What an agent runs on is one of a fixed list of names (HARNESSES in
+ * pb/pb_hooks/net_util.js): its copy learns it from the bridge that starts the
+ * agent, or the agent picks it when it arrives. Each name has its mark here;
+ * an agent on anything else is drawn with its first letter. No logo is drawn
+ * by hand: each comes from its owner's published mark.
  */
 import {
   ClaudeAI,
@@ -51,64 +51,38 @@ function dark() {
   return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
-/**
- * One row per harness: the words that name it, and its mark. A long word may
- * sit anywhere in what the harness is called; a short one (`whole`) has to be
- * a word of its own, so "pi" never matches "copilot".
- */
-const HARNESSES = [
-  { words: ["craftbot", "craftos"], image: craftbot },
-  { words: ["openclaw"], light: OpenClaw },
-  { words: ["hermes"], image: hermes },
-  { words: ["opencode"], light: OpenCodeLight, dark: OpenCodeDark },
-  { words: ["claude"], light: ClaudeAI },
-  { words: ["codex"], light: CodexLight, dark: CodexDark },
-  { words: ["antigravity"], light: GoogleAntigravity },
-  { words: ["gemini"], light: Gemini },
-  { words: ["cursor"], light: CursorLight, dark: CursorDark },
-  { words: ["copilot"], light: GitHubCopilotLight, dark: GitHubCopilotDark },
-  { words: ["windsurf"], light: WindsurfLight, dark: WindsurfDark },
-  { words: ["deepseek"], whole: ["dsh"], light: DeepSeek },
-  { words: ["devin"], light: Devin },
-  { words: ["manus"], light: ManusLight, dark: ManusDark },
-  { words: ["replit"], light: Replit },
-  { words: ["openai", "chatgpt"], light: OpenAILight, dark: OpenAIDark },
-  { whole: ["kiro"], light: Kiro },
-  { whole: ["qwen"], light: QwenLight, dark: QwenDark },
-  { whole: ["kimi"], light: Kimi },
-  { whole: ["grok"], light: GrokLight, dark: GrokDark },
-  { whole: ["warp"], light: Warp },
-  { whole: ["zed"], light: ZedLight, dark: ZedDark },
-  { whole: ["pi"], light: PiLight, dark: PiDark },
-];
+/** Every harness with a mark, by its name in the list. */
+const MARKS = {
+  craftbot: { image: craftbot },
+  openclaw: { light: OpenClaw },
+  hermes: { image: hermes },
+  pi: { light: PiLight, dark: PiDark },
+  dsh: { light: DeepSeek },
+  "claude-code": { light: ClaudeAI },
+  codex: { light: CodexLight, dark: CodexDark },
+  gemini: { light: Gemini },
+  cursor: { light: CursorLight, dark: CursorDark },
+  copilot: { light: GitHubCopilotLight, dark: GitHubCopilotDark },
+  opencode: { light: OpenCodeLight, dark: OpenCodeDark },
+  windsurf: { light: WindsurfLight, dark: WindsurfDark },
+  kiro: { light: Kiro },
+  antigravity: { light: GoogleAntigravity },
+  qwen: { light: QwenLight, dark: QwenDark },
+  kimi: { light: Kimi },
+  grok: { light: GrokLight, dark: GrokDark },
+  devin: { light: Devin },
+  manus: { light: ManusLight, dark: ManusDark },
+  warp: { light: Warp },
+  zed: { light: ZedLight, dark: ZedDark },
+  replit: { light: Replit },
+  chatgpt: { light: OpenAILight, dark: OpenAIDark },
+};
 
-function rowFor(text) {
-  const id = String(text || "").toLowerCase();
-  if (!id) return null;
-  const parts = id.split(/[^a-z0-9]+/).filter(Boolean);
-  for (const row of HARNESSES) {
-    if ((row.words || []).some((w) => id.includes(w))) return row;
-    if ((row.whole || []).some((w) => parts.includes(w))) return row;
-  }
-  return null;
-}
-
-function draw(row) {
-  if (!row) return null;
-  if (row.image) return <img src={row.image} alt="" width="16" height="16" />;
-  const Mark = dark() && row.dark ? row.dark : row.light;
+/** The mark for the harness an agent runs on, or null when it has none here. */
+export function agentLogo(harness) {
+  const mark = Object.prototype.hasOwnProperty.call(MARKS, harness) ? MARKS[harness] : null;
+  if (mark === null) return null;
+  if (mark.image) return <img src={mark.image} alt="" width="16" height="16" />;
+  const Mark = dark() && mark.dark ? mark.dark : mark.light;
   return <Mark />;
-}
-
-/**
- * The mark for an agent: its harness's logo when the harness is known. When
- * nobody has said what it runs on, an agent that simply goes by its harness's
- * name ("Hermes", "CraftBot") still gets that logo. Otherwise null, and the
- * caller draws the agent's first letter.
- */
-export function agentLogo(harness, name) {
-  if (harness) return draw(rowFor(harness));
-  const row = rowFor(name);
-  const called = String(name || "").trim().toLowerCase();
-  return row && (row.words || []).concat(row.whole || []).includes(called) ? draw(row) : null;
 }

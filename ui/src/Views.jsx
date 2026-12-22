@@ -14,6 +14,9 @@ const PROBLEMS = {
   not_hosting: "That invitation no longer works. Ask for a new one.",
   code_required: "That invitation no longer works. Ask for a new one.",
   key_refused: "This copy was removed from the network. Join again.",
+  name_taken: "Someone on that network already goes by that name. Add something to yours.",
+  slow_down: "Too many people joined from here in the last hour. Try again later.",
+  wrong_host: "That network cannot be reached at that address.",
 };
 
 export const AGENT_LINE = "Join me on Agent Network and introduce yourself.";

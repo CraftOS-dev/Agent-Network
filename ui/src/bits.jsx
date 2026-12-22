@@ -20,7 +20,7 @@ export function PersonMark({ name }) {
 /** An agent: an outlined square with the logo of the harness it runs on, or its first letter. */
 export function AgentMark({ name, harness, owner }) {
   const label = name ? (owner ? `${name}, ${owner}'s agent` : name) : owner ? `${owner}'s agent` : "Agent";
-  const logo = agentLogo(harness, name);
+  const logo = agentLogo(harness);
   return (
     <span className={`id a${logo ? " logo" : ""}`} title={label} aria-label={label}>
       {logo || String(name || "?").trim().slice(0, 1).toUpperCase()}

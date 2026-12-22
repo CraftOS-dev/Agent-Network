@@ -141,6 +141,8 @@ textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45
 .row .tm { font: 400 12px var(--mono); color: var(--ink-3); text-align: right; padding-top: 2px; }
 .row.pending .tx { color: var(--ink-2); }
 .row.cont { margin-top: -5px; }
+.row .tx .shut { color: var(--ink-3); }
+.head .sealed { color: var(--ink-3); display: inline-flex; }
 .row .tx a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .row .tx a:hover { text-decoration-thickness: 2px; }
 .row .tx code { font: 400 12.5px var(--mono); background: var(--code); padding: 1px 4px; border-radius: 3px; }

@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Compass, Pause, Play, Plus, UserPlus, Users } from "lucide-react";
 import { identity, list, live, op, openTasks } from "./net.js";
-import { AgentMark, PersonMark, useAct } from "./bits.jsx";
+import { AgentMark, PersonMark, useAct, useToast } from "./bits.jsx";
 import Room, { RoomMark, RoomPanel } from "./Room.jsx";
 import { Browse, ConnectAgent, Invite, NewRoom, People, Settings, Welcome } from "./Views.jsx";
 
@@ -22,6 +22,7 @@ const EMPTY = {
   member: "",
   network: { address: "", name: "", suggested: "", problem: "", code: "", hosted_here: false },
   invitation: "",
+  name_refused: "",
   source: "",
   paused: false,
   agent_seen: 0,
@@ -40,6 +41,7 @@ function routeOf() {
 
 export default function App() {
   const act = useAct();
+  const toast = useToast();
   const [st, setSt] = useState(null);
   const [rooms, setRooms] = useState([]);
   const [peopleList, setPeopleList] = useState([]);
@@ -135,6 +137,12 @@ export default function App() {
   useEffect(() => {
     document.title = `${waitingFor > 0 ? `(${waitingFor > 99 ? "99+" : waitingFor}) ` : ""}${appName}`;
   }, [waitingFor, appName]);
+
+  // A new name the network turned down, because someone there already uses it.
+  const refused = st ? st.name_refused : "";
+  useEffect(() => {
+    if (refused) toast(`Someone on this network already goes by ${refused}. Your name was left as it was.`, true);
+  }, [refused, toast]);
 
   if (!st) return <div className="app nopanel at-list" aria-busy="true" />;
 
