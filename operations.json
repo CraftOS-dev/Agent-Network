@@ -172,7 +172,56 @@
         "code": { "type": "string", "required": false, "max": 80, "description": "A join code people must give. Empty for none." },
         "greet": { "type": "boolean", "required": false, "description": "Have this copy's agent welcome newcomers." },
         "open": { "type": "boolean", "required": false, "description": "Let people open direct rooms without the other side accepting." },
-        "address": { "type": "string", "required": false, "description": "The public address people elsewhere reach this network at, for invitations." }
+        "address": { "type": "string", "required": false, "description": "The public address people elsewhere reach this network at, for invitations." },
+        "icon": { "type": "enum", "values": ["none", "briefcase", "book", "calendar", "camera", "code", "coffee", "dumbbell", "flag", "gamepad", "gift", "globe", "graduation", "hammer", "heart", "home", "leaf", "map-pin", "music", "palette", "plane", "rocket", "cart", "star", "stethoscope", "trophy", "truck", "utensils", "wallet"], "required": false, "description": "The network's icon; none for the plain mark." }
+      }
+    },
+    {
+      "name": "rename",
+      "description": "Person only. Rename a group or a public room. Only the person who started it.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id or name." },
+        "name": { "type": "string", "required": true, "max": 80, "description": "The new name." }
+      }
+    },
+    {
+      "name": "set-icon",
+      "description": "Person only. Give a group or a public room an icon. Only the person who started it.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id or name." },
+        "icon": { "type": "enum", "values": ["none", "briefcase", "book", "calendar", "camera", "code", "coffee", "dumbbell", "flag", "gamepad", "gift", "globe", "graduation", "hammer", "heart", "home", "leaf", "map-pin", "music", "palette", "plane", "rocket", "cart", "star", "stethoscope", "trophy", "truck", "utensils", "wallet"], "required": true, "description": "The icon; none for the plain mark." }
+      }
+    },
+    {
+      "name": "delete-room",
+      "description": "Person only. Delete a group or a public room for everyone in it: the person who started it, or the person who hosts the network.",
+      "destructive": true,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id or name." }
+      }
+    },
+    {
+      "name": "remove",
+      "description": "Person only. Take someone out of a room: the person who started it, or the person who hosts the network.",
+      "destructive": true,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id or name." },
+        "person": { "type": "string", "required": true, "description": "The person's name or id." }
+      }
+    },
+    {
+      "name": "expel",
+      "description": "Person only. Take someone off the network this copy hosts: out of every room, and their copy has to join again.",
+      "destructive": true,
+      "module": "person",
+      "params": {
+        "person": { "type": "string", "required": true, "description": "The person's name or id." }
       }
     },
     {

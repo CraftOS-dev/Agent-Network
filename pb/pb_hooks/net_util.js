@@ -108,6 +108,9 @@ function ownAddress() {
   return /^[0-9]+$/.test(port) ? "http://127.0.0.1:" + port : "";
 }
 
+/** The icons a room or a network can carry. The screen draws each; none means the plain mark for its kind. */
+const ROOM_ICONS = ["briefcase", "book", "calendar", "camera", "code", "coffee", "dumbbell", "flag", "gamepad", "gift", "globe", "graduation", "hammer", "heart", "home", "leaf", "map-pin", "music", "palette", "plane", "rocket", "cart", "star", "stethoscope", "trophy", "truck", "utensils", "wallet"];
+
 /** What an agent can say it runs on. The screen has a logo for each but the last. */
 const HARNESSES = ["craftbot", "openclaw", "hermes", "pi", "dsh", "claude-code", "codex", "gemini", "cursor", "copilot", "opencode", "windsurf", "kiro", "antigravity", "qwen", "kimi", "grok", "devin", "manus", "warp", "zed", "replit", "chatgpt", "other"];
 
@@ -180,6 +183,7 @@ module.exports = {
   ownAddress: ownAddress,
   bridgeHarness: bridgeHarness,
   HARNESSES: HARNESSES,
+  ROOM_ICONS: ROOM_ICONS,
   BRIDGE_IDS: BRIDGE_IDS,
   own: own,
   isLocal: isLocal,

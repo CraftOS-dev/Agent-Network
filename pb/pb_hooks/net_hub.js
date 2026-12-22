@@ -201,7 +201,7 @@ function roomBody(app, room, forMember) {
   let state = "left";
   if (mine === "requested") state = "request_in";
   else if (mine === "joined") state = room.getString("kind") === "direct" && peerState === "requested" ? "request_out" : "active";
-  return { room: { id: room.id, kind: room.getString("kind"), name: room.getString("name") }, state: state, peer: peer, members: members };
+  return { room: { id: room.id, kind: room.getString("kind"), name: room.getString("name"), icon: room.getString("icon"), owner: room.getString("created_by") }, state: state, peer: peer, members: members };
 }
 
 function ensureLobby(tx) {
@@ -249,7 +249,7 @@ function about(e) {
     }
     people = app.findRecordsByFilter("hub_room_members", "room = {:r} && state = 'joined'", "", 0, 0, { r: lobby.id }).length;
   } catch (_empty) {}
-  return e.json(200, { ok: true, name: util.cfgGet(app, "host_name") || "Agent Network", people: people, needs_code: util.cfgGet(app, "host_code") !== "", lobby: lines });
+  return e.json(200, { ok: true, name: util.cfgGet(app, "host_name") || "Agent Network", icon: util.cfgGet(app, "host_icon"), people: people, needs_code: util.cfgGet(app, "host_code") !== "", lobby: lines });
 }
 
 /** POST /net/v1/join {name, key, code?} -> {member, key, network, cursor}. `key` in is the copy's public key; `key` out is its pass, shown once. */
@@ -288,7 +288,7 @@ function join(e) {
       util.wake(util.theApp(), "member.joined", { member: memberId }, "greet");
     } catch (_ignored) {}
   }
-  return e.json(200, { ok: true, member: memberId, key: key, network: util.cfgGet(app, "host_name") || "Agent Network", cursor: cursor });
+  return e.json(200, { ok: true, member: memberId, key: key, network: util.cfgGet(app, "host_name") || "Agent Network", icon: util.cfgGet(app, "host_icon"), cursor: cursor });
 }
 
 /** POST /net/v1/profile {name?, agent?, about?} */
@@ -575,28 +575,138 @@ function leave(e) {
   return e.json(200, { ok: true });
 }
 
+/** Take a person off the network: out of every room, and their pass stops working. `said` is what each room is told. */
+function dropMember(tx, member, said) {
+  const rows = tx.findRecordsByFilter("hub_room_members", "member = {:m} && state != 'left'", "", 0, 0, { m: member.id });
+  for (let i = 0; i < rows.length; i++) {
+    const roomId = rows[i].getString("room");
+    const rec = membership(tx, roomId, member.id);
+    rec.set("state", "left");
+    tx.save(rec);
+    const room = util.byId(tx, "hub_rooms", roomId);
+    if (!room) continue;
+    emit(tx, { room: roomId, member: member.id, type: "system", body: { text: member.getString("name") + " " + said, name: member.getString("name") } });
+    announceRoom(tx, room, member.id);
+  }
+  const gone = tx.findRecordById("hub_members", member.id);
+  gone.set("removed", true);
+  tx.save(gone);
+}
+
 /** POST /net/v1/quit: this member leaves the network, and every room with it. */
 function quit(e) {
+  const me = enter(e);
+  if (me === null) return;
+  $app.runInTransaction((tx) => dropMember(tx, me, "left"));
+  return e.json(200, { ok: true });
+}
+
+/** Close a room for everyone in it. Each of them is told, and nothing of the room stays on the network. */
+function closeRoom(tx, room, byName) {
+  const list = tx.findRecordsByFilter("hub_room_members", "room = {:r} && state != 'left'", "", 0, 0, { r: room.id });
+  // Told outside the room's own events, which are about to go.
+  for (let i = 0; i < list.length; i++) {
+    emit(tx, { room: "", member: "", type: "notice", target: list[i].getString("member"), body: { kind: "closed", room: room.id, name: byName, title: room.getString("name") } });
+  }
+  tx.db().newQuery("DELETE FROM hub_events WHERE room = {:r}").bind({ r: room.id }).execute();
+  tx.db().newQuery("DELETE FROM hub_room_members WHERE room = {:r}").bind({ r: room.id }).execute();
+  tx.db().newQuery("DELETE FROM hub_rooms WHERE id = {:r}").bind({ r: room.id }).execute();
+}
+
+/** Take one person out of a room. They are told; the room is told who did it. */
+function removeFrom(tx, room, target, byId, byName) {
+  const rec = membership(tx, room.id, target.id);
+  if (!rec || rec.getString("state") === "left") return false;
+  rec.set("state", "left");
+  tx.save(rec);
+  emit(tx, { room: "", member: byId, type: "notice", target: target.id, body: { kind: "removed", room: room.id, name: byName } });
+  emit(tx, { room: room.id, member: byId, type: "system", body: { text: byName + " removed " + target.getString("name"), name: byName } });
+  announceRoom(tx, room, byId);
+  return true;
+}
+
+/** The room a request names, when the person asking started it. Answers the refusal itself otherwise. */
+function ownRoom(e, me, roomId) {
+  const room = util.byId($app, "hub_rooms", roomId);
+  const mine = room ? membership($app, roomId, me.id) : null;
+  if (!room || !mine || mine.getString("state") !== "joined") {
+    refuse(e, 403, "not_in_room", "You are not in this room.");
+    return null;
+  }
+  if (room.getString("kind") === "direct" || (room.getString("kind") === "public" && room.getString("name") === "lobby")) {
+    refuse(e, 400, "fixed_room", "This room cannot be changed.");
+    return null;
+  }
+  if (room.getString("created_by") !== me.id) {
+    refuse(e, 403, "not_yours", "Only the person who started this room can change it.");
+    return null;
+  }
+  return room;
+}
+
+/** POST /net/v1/room {room, name?, icon?}: the person who started a group or a public room renames it or gives it an icon. */
+function updateRoom(e) {
   const app = $app;
   const me = enter(e);
   if (me === null) return;
-  const rows = app.findRecordsByFilter("hub_room_members", "member = {:m} && state != 'left'", "", 0, 0, { m: me.id });
-  app.runInTransaction((tx) => {
-    for (let i = 0; i < rows.length; i++) {
-      const roomId = rows[i].getString("room");
-      const rec = membership(tx, roomId, me.id);
-      rec.set("state", "left");
-      tx.save(rec);
-      const room = util.byId(tx, "hub_rooms", roomId);
-      if (!room) continue;
-      emit(tx, { room: roomId, member: me.id, type: "system", body: { text: me.getString("name") + " left", name: me.getString("name") } });
-      announceRoom(tx, room, me.id);
+  const body = e.requestInfo().body || {};
+  const room = ownRoom(e, me, util.clip(body.room, 32));
+  if (room === null) return;
+  const set = {};
+  if (body.name !== undefined) {
+    let name = util.clip(body.name, 80);
+    if (room.getString("kind") === "public") {
+      name = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+      if (!ROOM_NAME.test(name)) return refuse(e, 400, "bad_name", "A public room's name is 2 to 40 letters, digits or hyphens.");
+      if (name !== room.getString("name") && app.findRecordsByFilter("hub_rooms", "kind = 'public' && name = {:n}", "", 1, 0, { n: name }).length > 0) {
+        return refuse(e, 409, "room_name_taken", "A public room with that name exists.");
+      }
+    } else if (name.length < 2) {
+      return refuse(e, 400, "name_required", "A room needs a name of at least two characters.");
     }
-    const gone = util.byId(tx, "hub_members", me.id);
-    gone.set("removed", true);
-    tx.save(gone);
+    if (name !== room.getString("name")) set.name = name;
+  }
+  if (body.icon !== undefined) {
+    const icon = String(body.icon || "");
+    if (icon !== "" && util.ROOM_ICONS.indexOf(icon) === -1) return refuse(e, 400, "bad_icon", "That is not one of the room icons.");
+    if (icon !== room.getString("icon")) set.icon = icon;
+  }
+  if (set.name === undefined && set.icon === undefined) return e.json(200, { ok: true, unchanged: true });
+  app.runInTransaction((tx) => {
+    const rec = tx.findRecordById("hub_rooms", room.id);
+    if (set.name !== undefined) rec.set("name", set.name);
+    if (set.icon !== undefined) rec.set("icon", set.icon);
+    tx.save(rec);
+    // One event for the whole room, however many are in it: each copy changes its own record of the room.
+    emit(tx, { room: room.id, member: me.id, type: "system", body: { text: set.name === undefined ? "" : me.getString("name") + " renamed the room to " + set.name, name: me.getString("name"), set: set } });
   });
   return e.json(200, { ok: true });
+}
+
+/** POST /net/v1/room-close {room}: the person who started a room deletes it for everyone. */
+function closeOwn(e) {
+  const me = enter(e);
+  if (me === null) return;
+  const room = ownRoom(e, me, util.clip((e.requestInfo().body || {}).room, 32));
+  if (room === null) return;
+  $app.runInTransaction((tx) => closeRoom(tx, room, me.getString("name")));
+  return e.json(200, { ok: true });
+}
+
+/** POST /net/v1/remove {room, member}: the person who started a room takes someone out of it. */
+function removeOther(e) {
+  const me = enter(e);
+  if (me === null) return;
+  const body = e.requestInfo().body || {};
+  const room = ownRoom(e, me, util.clip(body.room, 32));
+  if (room === null) return;
+  const target = util.byId($app, "hub_members", util.clip(body.member, 32));
+  if (!target || target.id === me.id) return refuse(e, 404, "no_such_person", "That person is not in this room.");
+  let done = false;
+  $app.runInTransaction((tx) => {
+    done = removeFrom(tx, room, target, me.id, me.getString("name"));
+  });
+  return done ? e.json(200, { ok: true }) : refuse(e, 404, "no_such_person", "That person is not in this room.");
 }
 
 /**
@@ -656,7 +766,8 @@ function pull(e) {
     me.set("last_seen", Date.now());
     app.save(me);
   }
-  return e.json(200, { ok: true, me: me.id, events: events, more: !held && rows.length === 200 });
+  // The network's own name and icon ride along, so every copy follows when its owner changes them.
+  return e.json(200, { ok: true, me: me.id, events: events, more: !held && rows.length === 200, network: { name: util.cfgGet(app, "host_name") || "Agent Network", icon: util.cfgGet(app, "host_icon") } });
 }
 
 /** GET /net/v1/history?room=&before= -> the lines of a room this member is in, newest first. */
@@ -724,6 +835,12 @@ module.exports = {
   joinRoom: joinRoom,
   leave: leave,
   quit: quit,
+  updateRoom: updateRoom,
+  closeOwn: closeOwn,
+  removeOther: removeOther,
+  closeRoom: closeRoom,
+  removeFrom: removeFrom,
+  dropMember: dropMember,
   pull: pull,
   history: history,
   publicRooms: publicRooms,

@@ -150,6 +150,24 @@ function members(room) {
   return u().jfield(room, "members", []);
 }
 
+/** Does this copy host the network it is on? Its person then has the last word on that network. */
+function hostsIt(app) {
+  return u().cfgGet(app, "host_on") === "1" && (u().cfgGet(app, "hub") === "" || u().cfgGet(app, "hub") === u().ownAddress());
+}
+
+function fixedRoom(room) {
+  return room.getString("kind") === "direct" || (room.getString("kind") === "public" && room.getString("name") === "lobby");
+}
+
+/** A room this person started, so may rename, give an icon, empty of someone, or delete. */
+function ownRoom(app, ref, a2app) {
+  const room = mustRoom(app, ref, a2app);
+  if (fixedRoom(room)) throw a2app.error(400, "fixed_room", room.getString("kind") === "direct" ? "A direct room has no name or icon of its own. Leaving it is what there is." : "The lobby is the network's own room.");
+  if (room.getString("owner") !== u().cfgGet(app, "member")) throw a2app.error(403, "not_yours", "Only the person who started this room can change it.");
+  if (!room.getString("remote")) throw a2app.error(409, "room_not_ready", "The network has not confirmed this room yet. Try again in a moment.");
+  return room;
+}
+
 /** Who a line is for: ids from the room's people, or "all". Every agent in the room is woken either way. */
 function mentionsOf(app, room, text, a2app) {
   const raw = String(text || "").trim();
@@ -511,6 +529,7 @@ module.exports = {
         network: {
           address: u().cfgGet(app, "hub"),
           name: u().cfgGet(app, "network_name"),
+          icon: u().cfgGet(app, "network_icon"),
           suggested: u().defaultNetwork(),
           hosted_here: u().cfgGet(app, "host_on") === "1" && u().cfgGet(app, "hub") !== "" && u().cfgGet(app, "hub") === u().ownAddress(),
           problem: u().cfgGet(app, "join_problem"),
@@ -522,12 +541,14 @@ module.exports = {
         hosting: {
           on: u().cfgGet(app, "host_on") === "1",
           name: u().cfgGet(app, "host_name"),
+          icon: u().cfgGet(app, "host_icon"),
           code: isPerson(ctx) ? u().cfgGet(app, "host_code") : "",
           greet: u().cfgGet(app, "host_greet") === "1",
           open: u().cfgGet(app, "host_open") === "1",
           address: u().cfgGet(app, "host_public"),
         },
         invitation: u().cfgGet(app, "invite_pending"),
+        refused: Date.now() - Number(u().cfgGet(app, "refused_at") || 0) < 60000 ? u().cfgGet(app, "refused") : "",
         name_refused: Date.now() - Number(u().cfgGet(app, "name_refused_at") || 0) < 60000 ? u().cfgGet(app, "name_refused") : "",
         source: u().APP_SOURCE,
         rooms: rooms,
@@ -637,7 +658,102 @@ module.exports = {
       if (args.greet !== undefined) u().cfgSet(app, "host_greet", args.greet === true ? "1" : "");
       if (args.open !== undefined) u().cfgSet(app, "host_open", args.open === true ? "1" : "");
       if (args.address !== undefined) u().cfgSet(app, "host_public", u().clip(args.address, 300).replace(/\/+$/, ""));
+      if (args.icon !== undefined) u().cfgSet(app, "host_icon", args.icon === "none" ? "" : args.icon);
+      // The invitations this person sends carry the code people now need.
+      if (args.code !== undefined && hostsIt(app) && u().cfgGet(app, "key")) u().cfgSet(app, "join_code", u().cfgGet(app, "host_code"));
       return { ok: true, hosting: u().cfgGet(app, "host_on") === "1" };
+    },
+
+    // Rename a group or a public room. Only the person who started it.
+    rename: (args, ctx, a2app) => {
+      personOnly(ctx, a2app);
+      const app = a2app.app;
+      const room = ownRoom(app, args.room, a2app);
+      const name = u().clip(args.name, 80);
+      if (name.length < 2) throw a2app.error(400, "name_needed", "A room needs a name of at least two characters.");
+      enqueue(app, "room-update", { remote: room.getString("remote"), name: name });
+      stayActive(app);
+      return { ok: true, room: room.id };
+    },
+
+    // Give a group or a public room an icon, or take it away. Only the person who started it.
+    "set-icon": (args, ctx, a2app) => {
+      personOnly(ctx, a2app);
+      const app = a2app.app;
+      const room = ownRoom(app, args.room, a2app);
+      enqueue(app, "room-update", { remote: room.getString("remote"), icon: args.icon === "none" ? "" : args.icon });
+      stayActive(app);
+      return { ok: true, room: room.id };
+    },
+
+    // Delete a room for everyone in it: the person who started it, or the person who hosts the network.
+    "delete-room": (args, ctx, a2app) => {
+      personOnly(ctx, a2app);
+      const app = a2app.app;
+      const room = findRoom(app, args.room, a2app);
+      if (room && fixedRoom(room)) throw a2app.error(400, "fixed_room", room.getString("kind") === "direct" ? "A direct room is left, not deleted." : "The lobby is the network's own room.");
+      if (room && room.getString("owner") === u().cfgGet(app, "member") && room.getString("remote")) {
+        enqueue(app, "room-close", { remote: room.getString("remote") });
+        stayActive(app);
+        return { ok: true, deleted: room.getString("name") };
+      }
+      if (hostsIt(app)) {
+        // The network is on this copy: its person may close any group or public room on it, by its name there.
+        let held = room ? u().byId(app, "hub_rooms", room.getString("remote")) : null;
+        if (!held) {
+          const found = app.findRecordsByFilter("hub_rooms", "kind = 'public' && name = {:n}", "", 1, 0, { n: lower(args.room).replace(/^#/, "") });
+          held = found.length > 0 ? app.findRecordById("hub_rooms", found[0].id) : null;
+        }
+        if (!held || held.getString("kind") === "direct" || (held.getString("kind") === "public" && held.getString("name") === "lobby")) throw a2app.error(404, "no_such_room", `No room "${args.room}" on this network that can be deleted.`);
+        const title = held.getString("name");
+        require(`${__hooks}/net_hub.js`).closeRoom(app, held, u().cfgGet(app, "name") || "The host");
+        enqueue(app, "hello", {});
+        return { ok: true, deleted: title };
+      }
+      if (!room) throw a2app.error(404, "no_such_room", `No room "${args.room}".`);
+      throw a2app.error(403, "not_yours", "Only the person who started this room can delete it. You can leave it.");
+    },
+
+    // Take someone out of a room: the person who started it, or the person who hosts the network.
+    remove: (args, ctx, a2app) => {
+      personOnly(ctx, a2app);
+      const app = a2app.app;
+      const room = mustRoom(app, args.room, a2app);
+      if (fixedRoom(room)) throw a2app.error(400, "fixed_room", "Nobody is taken out of this room. A person is removed from the whole network instead.");
+      const who = members(room).filter((m) => m.id === args.person || lower(m.name) === lower(args.person));
+      if (who.length !== 1 || who[0].id === u().cfgGet(app, "member")) throw a2app.error(404, "no_such_person", `"${args.person}" is not someone else in this room.`);
+      if (room.getString("owner") === u().cfgGet(app, "member") && room.getString("remote")) {
+        enqueue(app, "remove", { remote: room.getString("remote"), member: who[0].id });
+        stayActive(app);
+        return { ok: true, removed: who[0].name };
+      }
+      if (hostsIt(app)) {
+        const held = u().byId(app, "hub_rooms", room.getString("remote"));
+        const target = u().byId(app, "hub_members", who[0].id);
+        if (!held || !target) throw a2app.error(404, "no_such_person", `"${args.person}" is not in this room.`);
+        require(`${__hooks}/net_hub.js`).removeFrom(app, held, target, u().cfgGet(app, "member"), u().cfgGet(app, "name") || "The host");
+        enqueue(app, "hello", {});
+        return { ok: true, removed: who[0].name };
+      }
+      throw a2app.error(403, "not_yours", "Only the person who started this room can take someone out of it.");
+    },
+
+    // Take someone off the network this copy hosts: out of every room, and their copy has to join again.
+    expel: (args, ctx, a2app) => {
+      personOnly(ctx, a2app);
+      const app = a2app.app;
+      if (!hostsIt(app)) throw a2app.error(403, "host_only", "Only the person who hosts a network removes someone from it.");
+      let target = u().byId(app, "hub_members", args.person);
+      if (!target) {
+        const found = app.findRecordsByFilter("hub_members", "removed = false && name:lower = {:n}", "", 2, 0, { n: lower(args.person) });
+        target = found.length === 1 ? app.findRecordById("hub_members", found[0].id) : null;
+      }
+      if (!target || target.getBool("removed") || target.id === u().cfgGet(app, "member")) throw a2app.error(404, "no_such_person", `Nobody else called "${args.person}" is on this network.`);
+      const name = target.getString("name");
+      require(`${__hooks}/net_hub.js`).dropMember(app, target, "was removed");
+      u().cfgSet(app, "directory_at", 0); // this copy's own list of people follows at once
+      enqueue(app, "hello", {});
+      return { ok: true, removed: name };
     },
 
     // Stop or resume waking the agent, everywhere.

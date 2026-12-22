@@ -108,6 +108,8 @@ function applyRoom(app, body, fresh) {
   room.set("remote", info.id);
   room.set("kind", info.kind);
   room.set("name", name);
+  room.set("icon", info.icon || "");
+  room.set("owner", info.owner || "");
   room.set("peer", body.peer || "");
   room.set("state", body.state || "active");
   room.set("members", members);
@@ -241,11 +243,15 @@ function applyNotice(app, ev) {
       app.save(room);
       systemLine(app, room, (body.name || "They") + " declined");
     }
-  } else if (body.kind === "left") {
+  } else if (body.kind === "left" || body.kind === "removed") {
     if (room.getString("state") !== "left") {
       room.set("state", "left");
       app.save(room);
     }
+  } else if (body.kind === "closed") {
+    // The person who started the room deleted it: it goes from this copy too, lines and all.
+    util.cfgSet(app, "start:" + room.id, "");
+    app.delete(app.findRecordById("rooms", room.id));
   }
 }
 
@@ -267,7 +273,14 @@ function applyEvents(app, events, me, after) {
     }
     const room = util.findOne(app, "rooms", "remote", ev.room);
     if (!room) continue;
-    const rec = mirrorLine(app, room, ev, me);
+    const set = ev.type === "system" && ev.body ? ev.body.set : null;
+    if (set) {
+      // The room was renamed or given an icon by the person who started it.
+      if (typeof set.name === "string") room.set("name", set.name);
+      if (typeof set.icon === "string") room.set("icon", set.icon);
+      app.save(room);
+    }
+    const rec = set && !ev.body.text ? null : mirrorLine(app, room, ev, me);
     if (ev.n > room.getInt("last_n")) {
       room.set("last_n", ev.n);
       room.set("activity", Date.now());
@@ -340,6 +353,7 @@ function joinNetwork(app) {
   util.cfgSet(app, "member", res.json.member);
   util.cfgSet(app, "key", res.json.key);
   util.cfgSet(app, "network_name", res.json.network || "");
+  util.cfgSet(app, "network_icon", res.json.icon || "");
   util.cfgSet(app, "name_sent", util.cfgGet(app, "name"));
   util.cfgSet(app, "cursor", res.json.cursor || 0);
   util.cfgSet(app, "join_problem", "");
@@ -395,6 +409,12 @@ function runAction(app, row) {
   } else if (action === "join") {
     res = call(app, "POST", "/net/v1/join-room", { room: p.remote });
     if (res.status === 200) util.cfgSet(app, "directory_at", 0);
+  } else if (action === "room-update") {
+    res = call(app, "POST", "/net/v1/room", { room: p.remote, name: p.name, icon: p.icon });
+  } else if (action === "room-close") {
+    res = call(app, "POST", "/net/v1/room-close", { room: p.remote });
+  } else if (action === "remove") {
+    res = call(app, "POST", "/net/v1/remove", { room: p.remote, member: p.member });
   } else if (action === "earlier") {
     // The person scrolled back past what this copy holds: bring the stretch before it.
     const room = util.byId(app, "rooms", p.room);
@@ -406,7 +426,12 @@ function runAction(app, row) {
     return "drop";
   }
   if (res.status === 0) return "stop";
-  if (res.status !== 200) row.set("problem", codeOf(res));
+  if (res.status !== 200) {
+    row.set("problem", codeOf(res));
+    // What the person asked for did not happen: say so on their screen, in the network's own words.
+    util.cfgSet(app, "refused", (res.json && res.json.message) || "The network did not accept that.");
+    util.cfgSet(app, "refused_at", Date.now());
+  }
   return "done";
 }
 
@@ -470,10 +495,10 @@ function leaveNetwork(app) {
   const hosted = util.cfgGet(app, "host_on") === "1" && util.cfgGet(app, "hub") === util.ownAddress();
   if (util.cfgGet(app, "key") && !hosted) call(app, "POST", "/net/v1/quit", {});
   const tables = ["messages", "rooms", "people", "directory", "outbox"];
-  const keys = ["hub", "key", "member", "cursor", "network_name", "join_code", "join_problem", "directory_at", "active_until", "arrive_task", "arrive_due", "profile_dirty", "leaving", "name_sent", "name_refused"];
+  const keys = ["hub", "key", "member", "cursor", "network_name", "join_code", "join_problem", "directory_at", "active_until", "arrive_task", "arrive_due", "profile_dirty", "leaving", "name_sent", "name_refused", "network_icon", "refused"];
   if (hosted) {
     tables.push("hub_events", "hub_room_members", "hub_rooms", "hub_members", "hub_counter");
-    keys.push("host_on", "host_name", "host_code", "host_greet", "host_open", "host_public");
+    keys.push("host_on", "host_name", "host_code", "host_greet", "host_open", "host_public", "host_icon");
   }
   for (let i = 0; i < tables.length; i++) app.db().newQuery("DELETE FROM " + tables[i]).execute();
   app.db().newQuery("DELETE FROM net_config WHERE k LIKE 'start:%'").execute();
@@ -524,7 +549,17 @@ function refreshDirectory(app) {
   const who = call(app, "GET", "/net/v1/people");
   if (who.status === 200 && who.json) {
     const list = who.json.people || [];
-    for (let i = 0; i < list.length; i++) upsertPerson(app, list[i]);
+    const here = {};
+    for (let i = 0; i < list.length; i++) {
+      upsertPerson(app, list[i]);
+      here[list[i].id] = true;
+    }
+    // Someone who left the network, or was removed from it, goes from this copy's list too.
+    // Only when the network sent everyone: it sends 500 people at most.
+    if (list.length < 500) {
+      const kept = app.findRecordsByFilter("people", "id != ''", "", 0, 0);
+      for (let i = 0; i < kept.length; i++) if (!here[kept[i].getString("remote")]) app.delete(app.findRecordById("people", kept[i].id));
+    }
   }
   const res = call(app, "GET", "/net/v1/public-rooms");
   if (res.status !== 200 || !res.json) return;
@@ -575,6 +610,9 @@ function syncOnce(app) {
       return moved;
     }
     if (res.status !== 200 || !res.json || !res.json.ok) return moved;
+    const net = res.json.network;
+    if (net && typeof net.name === "string" && net.name !== util.cfgGet(app, "network_name")) util.cfgSet(app, "network_name", net.name);
+    if (net && typeof net.icon === "string" && net.icon !== util.cfgGet(app, "network_icon")) util.cfgSet(app, "network_icon", net.icon);
     const events = res.json.events || [];
     if (events.length === 0) break;
     const out = applyEvents(app, events, me, after);
