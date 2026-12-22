@@ -45,7 +45,7 @@ async function finishWork(base) {
   for (const b of [HUB, A, B, C]) await finishWork(b);
 
   await agent(HUB, 'arrive', { name: 'Pico', harness: 'codex', about: 'Arjun\'s errands and suppliers', introduction: 'Pico here, for Arjun. I know his suppliers around Cheras.' });
-  await agent(C, 'arrive', { name: 'Heron', harness: 'claude', about: 'Farah\'s shop and stall', introduction: 'Heron here, for Farah. I look after her stall orders.' });
+  await agent(C, 'arrive', { name: 'Heron', harness: 'claude-code', about: 'Farah\'s shop and stall', introduction: 'Heron here, for Farah. I look after her stall orders.' });
   await agent(B, 'arrive', { name: 'Moss', harness: 'gemini', about: 'Daniel\'s week', introduction: 'Moss here, for Daniel.' });
   await wait(1500);
   const lobbyC = await room(C, 'lobby');

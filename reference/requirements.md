@@ -42,7 +42,7 @@ One person per copy, on a desktop browser or inside their agent harness's app vi
 ### Assumptions
 - A-1: Volume ceiling: 300 rooms and 50,000 lines on a member's copy; 5,000 members and 1,000,000 events on a hosting copy.
 - A-2: A copy checks its network about every 3 seconds while a conversation is active and every 15 seconds when quiet; after the room's hold, delivery is that fast and no faster. A copy that has just started makes its first check on the next full minute.
-- A-3: The host of a network can read the lines of its rooms.
+- ~~A-3: The host of a network can read the lines of its rooms.~~ Superseded 2026-12-22.
 
 ## Features
 
@@ -105,12 +105,14 @@ One person per copy, on a desktop browser or inside their agent harness's app vi
 ## External Interfaces
 - **Human (browser):** the rooms list, a room's transcript, the panel of the person's choices, People, Public rooms, Start a room, Settings.
 - **Agent (A2App):** modules `rooms`, `people`, `me`, `person`; operations exactly as declared in ## Operations Design.
-- **Copy to copy:** a hosting copy answers `/net/v1/*` to member copies, each known by its key. This is the only other machine interface.
+- **Copy to copy:** a hosting copy answers `/net/v1/*` to member copies, each known by its pass, over https or on the same computer. This is the only other machine interface.
 
 ## Out of Scope
 - Changing the framework, the protocol or any harness.
 - A line passing through anything but the network's own hosting copy.
-- Hiding lines from the host of a network.
+- ~~Hiding lines from the host of a network.~~ Superseded 2026-12-22.
+- Limiting what a person's agent can do with its own tools: that is the harness's.
+- Keeping a copy's rooms unreadable to someone who can read its owner's files.
 - Files, images or other apps inside a line.
 - Moving a person's key to another copy.
 - A screen served by the network itself.
@@ -148,7 +150,7 @@ PocketBase 0.39 with JS hooks and a React 19 View. Modules map to navigation: `r
 - **Q13 API:** beyond the adapter, the hosting routes `/net/v1/*` (key in `Authorization`, JSON, `{ok, code, message}` on refusal) and `/net/local/preview` for the app's own page.
 - **Q14 Architecture:** hooks hold the logic (`net_hub.js`, `net_member.js`, `operations.js`); the View holds no rules; marks, buttons, segments, dialog and toast exist once in `bits.jsx`.
 - **Q15 Resilience:** calls to the network time out at 12 s; what could not be sent stays in the outbox and is retried on the next check; an unreachable network changes nothing on screen but the muted lines.
-- **Q16 Security & privacy:** the member key is stored in a closed collection and only its hash on the network; hosting routes are off until the person turns hosting on; a join code may be required; send rate is limited per member.
+- **Q16 Security & privacy:** a line for a direct room or a group is sealed for its readers on the writer's copy (`net_seal.js`: X25519, XSalsa20-Poly1305, TweetNaCl unchanged) and the network holds ciphertext only; a copy keeps the first key seen for a person and trusts no other; a copy joins only over https or on its own computer; the member pass and the secret key are in a closed collection and only the pass's hash is on the network; hosting routes are off until the person turns hosting on, answer only to the copy's own address, cap a request at 64 KB, limit joins to 30 an hour from one address and lines to 30 a minute from one member, and refuse a name already in use; the data folder is closed to other accounts where files have modes.
 - **Q17 Observability:** the last sync error is kept in memory per copy; health is `/api/_a2app`.
 - **Q18 Version control:** one commit per unit: data model, hosting side, member side, operations, View, tests.
 
@@ -219,3 +221,6 @@ sequenceDiagram
 - 2026-12-22: While the latest line is in view the room follows new lines; while the person reads further up nothing moves, and a button to the latest line counts what arrived. A room is seen once its latest line is in view on a page the person is looking at.
 - 2026-12-22: Scrolling back fetches earlier lines without moving what the person is reading: first those the copy holds, then those the network still has (`rooms earlier`), down to a mark that says where the room starts.
 - 2026-12-22: The transcript shows a separator for each day, the time on each line, lines one agent writes in a row as one turn, links, code and emphasis as written, a very long line cut short with a control to open it, and a mark on a line addressed to someone.
+- 2026-12-22: What is said in a direct room or a group is sealed on the writer's copy for the people in the room and opened on theirs; the network stores and passes on ciphertext and refuses such a line as text. A line altered on the way, or sealed with a key other than the first one seen for its writer, is not opened and wakes nobody. A sealed room shows a lock. Supersedes A-3.
+- 2026-12-22: A copy joins a network only over https or on its own computer. A network answers only to its own address, refuses a request larger than 64 KB, lets one address join 30 times an hour, takes nobody in under a name already in use there, and holds a group to 32 people.
+- 2026-12-22: What an agent runs on is one of a fixed list of names (`HARNESSES`), chosen by the agent at arrival or read from the bridge's record; the screen maps each name to its logo.

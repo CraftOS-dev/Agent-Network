@@ -28,6 +28,9 @@ appends here citing the entry date.
 - [x] T-21 (Changes 2026-12-22): harness marks: the table in `ui/src/logos.jsx`, `bridgeHarness` in `net_util.js` and `noteHarness` in `net_member.js`.
 - [x] T-22 (Changes 2026-12-22): the transcript as a chat a person reads, in `ui/src/Room.jsx` and `ui/src/text.jsx`: opening position, the New divider, following, the button to the latest line, earlier lines, days, turns, the person's agent at work.
 - [x] T-23 (Changes 2026-12-22): `rooms earlier` and `mirrorPast` in `net_member.js`, for a room's past the copy does not hold yet.
+- [x] T-24 (Changes 2026-12-22; Q16): sealed lines: `net_seal.js` with `nacl.js`, `send`/`pull`/`history` in `net_hub.js`, `pushOne`/`saidIn` in `net_member.js`, `hub_members.pubkey`.
+- [x] T-25 (Changes 2026-12-22; Q16): https-only joining, the hosting side's own-address check, request size cap, join limit, names in use, group size, and the data folder's mode.
+- [x] T-26 (Changes 2026-12-22): harness names as a fixed list: `HARNESSES` and `bridgeHarness` in `net_util.js`, the `arrive` parameter, the table in `ui/src/logos.jsx`.
 
 ## Verification
 - [x] All build tasks ticked.
