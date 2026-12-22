@@ -1,0 +1,11 @@
+{
+  "a2app-account.html": "sha256:30f061fc66a52103e27caf79011a48b67525ea80bc7bf1a4632e3aabc0cf131e",
+  "a2app-update.js": "sha256:85488a90982475640ad963e053b2f0562e9d7a082aa15123785e2469e7212ed1",
+  "pb/pb_migrations/1759622300_a2app_accounts.js": "sha256:dc7a725a4cb6e923fc36c325a6bebdc3ba3f918a8b9da715533faec583931f6d",
+  "pb/pb_hooks/_a2app_rules.js": "sha256:3ccea7841a5673373b84ad95e44d4884ffb119be8351b518fd7cdb66bd2442bc",
+  "pb/pb_hooks/_a2app_mcp.js": "sha256:848762fe5904551a5b9f95716591e36b30b2315250d62454ef5c8c387f0a51a4",
+  "pb/pb_hooks/_a2app_impl.js": "sha256:717737541541e32902abebd73fa8588f04144c38aea8850367c89051b6a95c1c",
+  "pb/pb_hooks/_a2app.pb.js": "sha256:e20fc31adc2252f7f84f8a5c1f147c305e4351f16a56fd317618a91f27e97529",
+  "pb-serve.mjs": "sha256:377aec1764a19c56a4a63a41098b241d83d066055e1b9db79b6388c7a27fcfb7",
+  "manifest.json": "sha256:c947d900a7b57515e4f71a810601731cd830d453a923cf4ea17734b35a4e92cd"
+}

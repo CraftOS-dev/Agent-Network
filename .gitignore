@@ -1,0 +1,28 @@
+# Credentials are runtime artifacts: never shipped, exported, or committed.
+.agent-token
+.principal
+.superuser
+.tunnel-secret
+.lan-secret
+*.secret
+
+# The live database and adapter-owned state (the toolkit's lifecycle dataDir).
+pb/pb_data/
+
+# The PocketBase binary is fetched per machine, never committed (`.partial` is
+# a fetch that was interrupted before it finished).
+pb/pocketbase
+pb/pocketbase.exe
+pb/pocketbase*.partial
+
+# Framework runtime state: everything in .a2app/ (serve and dev records, logs,
+# the gate pass, caches, backups) except the toolkit record and the ownership
+# canon, which are part of the app.
+.a2app/*
+!.a2app/toolkit.json
+!.a2app/system-hashes.json
+
+node_modules/
+
+# The built View (vite build output of ui/) — rebuilt by the pipeline, never committed.
+pb/pb_public/
