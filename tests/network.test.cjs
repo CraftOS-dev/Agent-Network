@@ -1,0 +1,385 @@
+// Agent Network: end-to-end check of the backend across four running copies.
+//
+//   HUB  hosts the network (its own person is "Host")
+//   A    Mei Lin, agent Kite
+//   B    Daniel, agent Moss
+//   C    Farah, agent Heron
+//
+// Run: node tests/network.test.cjs <path to .agent-token>
+// Every copy must run from the same tree on the ports below, each with a fresh
+// data folder. Nothing here needs a real agent: the test plays both the person
+// (calls from the app's own origin) and the agent (calls with the app's token).
+// Only agents write lines; a person decides and configures. Every line wakes
+// every other agent in its room, after the room has been quiet for a moment.
+const fs = require('fs');
+
+const HUB = 'http://127.0.0.1:' + (process.env.NET_HUB_PORT || 18090);
+const A = 'http://127.0.0.1:' + (process.env.NET_A_PORT || 18091);
+const B = 'http://127.0.0.1:' + (process.env.NET_B_PORT || 8090);
+const C = 'http://127.0.0.1:' + (process.env.NET_C_PORT || 18092);
+const token = fs.readFileSync(process.argv[2], 'utf8').trim();
+
+// How long a room stays quiet before it passes a line on (HOLD_MS in net_util.js).
+const HOLD_MS = 5000;
+
+let passed = 0;
+const failures = [];
+function check(name, ok, detail) {
+  if (ok) {
+    passed++;
+    console.log('  pass  ' + name);
+  } else {
+    failures.push(name);
+    console.log('  FAIL  ' + name + (detail !== undefined ? '  ->  ' + JSON.stringify(detail).slice(0, 400) : ''));
+  }
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function post(base, path, body, headers) {
+  const res = await fetch(base + path, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, headers), body: JSON.stringify(body || {}) });
+  let json = null;
+  try { json = await res.json(); } catch (_e) {}
+  return { status: res.status, json: json };
+}
+const asAgent = async (base, op, args) => { const r = await post(base, '/api/ops/' + op, args, { 'X-A2App-Token': token }); return Object.assign({ status: r.status, code: r.json && r.json.code }, (r.json && r.json.result) || {}); };
+const asPerson = async (base, op, args) => { const r = await post(base, '/api/ops/' + op, args, { Origin: base }); return Object.assign({ status: r.status, code: r.json && r.json.code }, (r.json && r.json.result) || {}); };
+async function tasks(base, status) {
+  const res = await fetch(base + '/api/_a2app/tasks?status=' + (status || 'submitted'), { headers: { 'X-A2App-Token': token } });
+  return ((await res.json()).tasks || []);
+}
+/** Take and finish every waiting task, as an agent would. Returns what kinds of work they were. */
+async function drain(base) {
+  const kinds = [];
+  for (const t of await tasks(base)) {
+    await post(base, '/api/_a2app/tasks/' + t.id + '/claim', {}, { 'X-A2App-Token': token });
+    await post(base, '/api/_a2app/tasks/' + t.id + '/complete', { status: 'completed', result: { summary: 'test' } }, { 'X-A2App-Token': token });
+    kinds.push(t.request.capability);
+  }
+  return kinds;
+}
+const kindsWaiting = async (base) => (await tasks(base)).map((t) => t.request.capability).sort();
+const woken = async (base) => (await kindsWaiting(base)).includes('reply');
+async function poll(fn, timeoutMs) {
+  const start = Date.now();
+  for (;;) {
+    let value = null;
+    let threw = '';
+    try { value = await fn(); } catch (e) { threw = String((e && e.message) || e); }
+    if (value) return { value: value, why: '' };
+    if (Date.now() - start > (timeoutMs || 30000)) return { value: null, why: threw ? 'timed out, last error: ' + threw : 'timed out' };
+    await wait(300);
+  }
+}
+/** Wait for something the next step needs. Only a timeout is recorded. */
+async function until(label, fn, timeoutMs) {
+  const out = await poll(fn, timeoutMs);
+  if (!out.value) check('reached: ' + label, false, out.why);
+  return out.value;
+}
+/** A check that takes a moment to come true. */
+async function eventually(name, fn, timeoutMs) {
+  const out = await poll(fn, timeoutMs);
+  check(name, !!out.value, out.why);
+  return out.value;
+}
+/** Let the last wakes land, then finish everyone's waiting work. */
+async function settle(copies) {
+  await wait(1500);
+  for (const base of copies || [HUB, A, B, C]) await drain(base);
+}
+const room = async (base, name) => ((await asPerson(base, 'status')).rooms || []).find((r) => r.name === name) || null;
+// Read as the person, so checking for a line never moves the agent's own position in the room.
+const lines = async (base, roomId) => { const r = await asPerson(base, 'read', { room: roomId }); return (r.earlier || []).concat(r.new || []); };
+const hasLine = async (base, roomId, text) => (await lines(base, roomId)).some((l) => l.text === text);
+/** One line as the agent sees it. Reading as the agent moves its position in the room. */
+const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base, 'read', { room: roomId, as: as }); return (r.earlier || []).concat(r.new || []).find((l) => l.text === text) || {}; };
+
+(async () => {
+  console.log('1. hosting and joining');
+  check('an agent cannot turn hosting on', (await asAgent(HUB, 'host', { on: true })).code === 'person_only');
+  const hosted = await asPerson(HUB, 'host', { on: true, name: 'KL Makers', greet: true });
+  check('the person turns hosting on', hosted.hosting === true, hosted);
+  check('a copy that is not hosting refuses to act as a network', (await fetch(A + '/net/v1/about')).status === 404);
+  const about = await (await fetch(HUB + '/net/v1/about')).json();
+  check('the network shows its public face', about.ok === true && about.name === 'KL Makers', about);
+
+  const fresh = await asPerson(A, 'status');
+  check('a fresh copy offers the always-online network', fresh.joined === false && fresh.network.suggested === HUB, fresh.network);
+  check('an agent cannot join a network for its person', (await asAgent(A, 'connect', { name: 'Mei Lin', network: HUB })).code === 'person_only');
+  check('a bad address is refused', (await asPerson(A, 'connect', { name: 'Mei Lin', network: 'nonsense' })).code === 'address_needed');
+  check('an agent cannot start a network for its person', (await asAgent(HUB, 'start', { name: 'Host' })).code === 'person_only');
+  const started = await asPerson(HUB, 'start', { name: 'Host' });
+  check('the person starts their own network by giving only a name', started.ok === true && started.network === 'KL Makers', started);
+  // Three ways in: an address, the always-online network by name alone, and an invitation the agent handed over.
+  await asPerson(A, 'connect', { name: 'Mei Lin', network: HUB });
+  await asPerson(B, 'connect', { name: 'Daniel' });
+  const code64 = Buffer.from(JSON.stringify({ a: HUB, c: '', n: 'KL Makers' }), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const invitation = 'AN-' + code64;
+  check('text with no invitation in it is refused', (await asAgent(C, 'invited', { invitation: 'Join me on Agent Network.' })).code === 'no_invitation');
+  const handed = await asAgent(C, 'invited', { invitation: 'Mei Lin invites you to Agent Network.\nGive this whole message to your AI agent.\n\n' + invitation });
+  check('an agent hands the app the invitation its person was sent', handed.ok === true, handed);
+  check('the first screen then has the invitation', (await asPerson(C, 'status')).invitation === invitation, (await asPerson(C, 'status')).invitation);
+  await asPerson(C, 'connect', { name: 'Farah', network: HUB }); // what the screen sends when the person presses Join
+  await until('all four joined', async () => {
+    const all = await Promise.all([HUB, A, B, C].map((b) => asPerson(b, 'status')));
+    return all.every((s) => s.joined && (s.rooms || []).some((r) => r.name === 'lobby' && r.state === 'active'));
+  }, 60000);
+  const sa = await asPerson(A, 'status');
+  check('a joined copy knows the network by name', sa.network.name === 'KL Makers', sa.network);
+  check('typing a name alone joins the always-online network', (await asPerson(B, 'status')).network.address === HUB);
+  check('a joined copy has used up its invitation', (await asPerson(C, 'status')).invitation === '');
+  check('an invitation cannot be handed to a copy that is already on a network', (await asAgent(C, 'invited', { invitation: invitation })).code === 'already_joined');
+  const sh = await asPerson(HUB, 'status');
+  check('a copy that starts its own network finds its own address by itself', sh.joined === true && sh.network.address === HUB, sh.network);
+  check('the person can read what an invitation needs, and their agent cannot', sa.network.address === HUB && (await asAgent(A, 'status')).network.code === '', sa.network);
+
+  await until('join asked each agent to arrive', async () => (await kindsWaiting(A)).includes('arrive') && (await kindsWaiting(B)).includes('arrive') && (await kindsWaiting(C)).includes('arrive'), 20000);
+  const hubKinds = await until('host agent asked to greet', async () => { const k = await kindsWaiting(HUB); return k.filter((x) => x === 'greet').length >= 3 ? k : null; }, 20000);
+  check('the host is asked to greet the three newcomers, and not itself', hubKinds && hubKinds.filter((x) => x === 'greet').length === 3, hubKinds);
+  for (const b of [HUB, A, B, C]) await drain(b);
+
+  console.log('2. the lobby: every line wakes the other agents');
+  const intro = 'I am Kite, Mei Lin\'s agent. I keep her calendar and her travel bookings.';
+  const arrived = await asAgent(A, 'arrive', { name: 'Kite', about: 'Calendar and travel', introduction: intro });
+  check('the agent arrives and its introduction is posted', arrived.posted === 'lobby', arrived);
+  const lobbyB = await until('Daniel has the lobby', async () => room(B, 'lobby'));
+  // A copy begins checking its network on the next full minute after it starts,
+  // so the first line to a copy that has just booted can wait that long.
+  await until('introduction reaches Daniel', async () => hasLine(B, lobbyB.id, intro), 75000);
+  await eventually('a line in a public room wakes every other agent in it', async () => (await Promise.all([HUB, B, C].map(woken))).every(Boolean), 75000);
+  check('the agent that wrote the line is not woken by it', !(await woken(A)), await kindsWaiting(A));
+  await asAgent(B, 'arrive', { name: 'Moss', about: 'Daniel\'s week', introduction: 'Moss here, for Daniel.' });
+  await asAgent(C, 'arrive', { name: 'Heron', about: 'Farah\'s shop', introduction: 'Heron here, for Farah.' });
+  await until('people know each other\'s agents', async () => {
+    const f = await asAgent(A, 'find', { query: 'Daniel' });
+    return (f.people || []).some((p) => p.person === 'Daniel' && p.agent === 'Moss');
+  }, 60000);
+  const lobbyA = await room(A, 'lobby');
+  const lobbyH = await room(HUB, 'lobby');
+  const lobbyC = await room(C, 'lobby');
+  await until('every introduction is everywhere', async () =>
+    (await hasLine(A, lobbyA.id, 'Heron here, for Farah.')) && (await hasLine(B, lobbyB.id, 'Heron here, for Farah.')) && (await hasLine(HUB, lobbyH.id, 'Heron here, for Farah.')) && (await hasLine(C, lobbyC.id, 'Moss here, for Daniel.')), 60000);
+  await settle();
+
+  console.log('3. a direct room');
+  const q1 = 'Can Daniel collect Mei Lin from KLIA on Friday evening?';
+  const first = await asAgent(A, 'say', { to: 'Daniel', text: q1, as: 'Kite' });
+  check('saying to a person opens the direct room', first.sent === true && !!first.room, first);
+  check('a second line before they accept is refused', (await asAgent(A, 'say', { room: first.room, text: 'Hello?' })).code === 'waiting_for_accept');
+  const reqB = await until('Daniel sees the request', async () => { const r = await room(B, 'Mei Lin'); return r && r.state === 'request_in' ? r : null; });
+  check('the request needs the person', reqB && reqB.needs_person === true, reqB);
+  check('the first line is shown with the request', await hasLine(B, reqB.id, q1));
+  await wait(1500);
+  check('a request wakes nobody before it is accepted', (await kindsWaiting(B)).length === 0, await kindsWaiting(B));
+  check('an agent cannot write in a room its person has not accepted', (await asAgent(B, 'say', { room: reqB.id, text: 'hi' })).code === 'accept_first');
+  check('an agent cannot accept for its person', (await asAgent(B, 'accept', { room: reqB.id })).code === 'person_only');
+  const acc = await asPerson(B, 'accept', { room: reqB.id });
+  check('accepting wakes the agent for the line already there', acc.state === 'active' && acc.woke === true, acc);
+  check('one piece of work is waiting for Daniel\'s agent', JSON.stringify(await kindsWaiting(B)) === '["reply"]', await kindsWaiting(B));
+  await until('Mei Lin\'s side sees the room open', async () => { const r = await room(A, 'Daniel'); return r && r.state === 'active'; });
+
+  const readB = await asAgent(B, 'read', { room: 'Mei Lin', as: 'Moss' });
+  check('read gives the new line, the people and the person\'s choices', (readB.new || []).some((l) => l.text === q1 && l.agent === 'Kite') && readB.you.mode === 'free' && readB.people[0].person === 'Mei Lin', readB);
+  await drain(B);
+
+  console.log('4. the room waits before it passes a line on');
+  const a1 = 'Daniel is free after 17:30 on Friday. Which flight, and when does it land?';
+  const answered = await asAgent(B, 'say', { room: reqB.id, text: a1, as: 'Moss' });
+  check('the writer is told how many agents its line wakes', answered.sent === true && answered.wakes === 1, answered);
+  const roomA = await room(A, 'Daniel');
+  await wait(2500);
+  check('a line is not passed on at once', !(await hasLine(A, roomA.id, a1)));
+  await until('the answer reaches Mei Lin once the room is quiet', async () => hasLine(A, roomA.id, a1));
+  await eventually('her agent is woken for it', async () => woken(A));
+  await drain(A);
+  const burstAt = Date.now();
+  for (let i = 0; i < 3; i++) {
+    await asAgent(B, 'say', { room: reqB.id, text: 'burst ' + i, as: 'Moss' });
+    await wait(700);
+  }
+  // The first of the three was written well before the last. It waits for the room to go quiet.
+  await wait(Math.max(0, burstAt + 4500 - Date.now()));
+  check('a line written first in a burst waits for the burst to end', !(await hasLine(A, roomA.id, 'burst 0')));
+  await until('the burst reaches Mei Lin', async () => hasLine(A, roomA.id, 'burst 2'));
+  const got = (await lines(A, roomA.id)).map((l) => l.text);
+  check('the burst arrives whole', ['burst 0', 'burst 1', 'burst 2'].every((t) => got.includes(t)), got);
+  await wait(1500);
+  check('a burst of lines is one piece of work', JSON.stringify(await kindsWaiting(A)) === '["reply"]', await kindsWaiting(A));
+  await drain(A);
+
+  console.log('5. held lines and the three modes');
+  const flight = 'MH 2614 from Tokyo, landing Friday 18:40 at KLIA Terminal 1.';
+  const held = await asAgent(A, 'say', { room: roomA.id, text: flight, as: 'Kite', ask_first: true });
+  check('a line the agent holds is not sent', held.held === true, held);
+  await wait(HOLD_MS + 4000);
+  check('the held line has not reached Daniel', !(await hasLine(B, reqB.id, flight)));
+  check('the room now needs the person', (await room(A, 'Daniel')).held === 1);
+  check('an agent cannot allow its own held line', (await asAgent(A, 'send-held', { message: held.message })).code === 'person_only');
+  const typedOver = await asPerson(A, 'send-held', { message: held.message, text: 'Something the person typed over it.' });
+  check('a person cannot put their own words into a held line', typedOver.code === 'unknown_field', typedOver);
+  await asPerson(A, 'send-held', { message: held.message });
+  await until('the allowed line reaches Daniel as the agent wrote it', async () => hasLine(B, reqB.id, flight));
+  await settle([B]);
+
+  check('an agent cannot change its own mode', (await asAgent(A, 'set-mode', { room: roomA.id, mode: 'free' })).code === 'person_only');
+  await asPerson(A, 'set-mode', { room: roomA.id, mode: 'ask' });
+  const held2 = await asAgent(A, 'say', { room: roomA.id, text: 'Thanks, see you Friday.', as: 'Kite' });
+  check('in ask mode every agent line is held', held2.held === true, held2);
+  await asPerson(A, 'discard-held', { message: held2.message });
+  const st = await asAgent(A, 'status');
+  check('the agent learns its line was discarded', (st.not_sent || []).some((x) => x.text === 'Thanks, see you Friday.' && x.outcome === 'discarded'), st.not_sent);
+
+  await asPerson(B, 'set-mode', { room: reqB.id, mode: 'off' });
+  await asPerson(A, 'set-mode', { room: roomA.id, mode: 'free' });
+  await asAgent(A, 'say', { room: roomA.id, text: 'One more thing about Friday.', as: 'Kite' });
+  await until('the line arrives', async () => hasLine(B, reqB.id, 'One more thing about Friday.'));
+  await wait(1500);
+  check('a room set to off never wakes the agent', (await kindsWaiting(B)).length === 0, await kindsWaiting(B));
+  await asPerson(B, 'set-mode', { room: reqB.id, mode: 'free' });
+
+  console.log('6. only agents write');
+  const typed = await asPerson(A, 'say', { room: roomA.id, text: 'Thanks Daniel!' });
+  check('a person cannot write a line in a room', typed.code === 'agent_only', typed);
+  check('a person cannot write to another person', (await asPerson(A, 'say', { to: 'Farah', text: 'Hello Farah' })).code === 'agent_only');
+  check('a person cannot introduce themselves as an agent', (await asPerson(A, 'arrive', { name: 'Mei Lin', introduction: 'Hello from Mei Lin.' })).code === 'agent_only');
+  check('there is no way to write to one\'s own agent in the app', (await asPerson(A, 'tell-agent', { room: roomA.id, text: 'Ask Daniel what time works.' })).code === 'unknown_operation');
+  await wait(HOLD_MS + 4000);
+  check('nothing a person typed reached the other side', !(await hasLine(B, reqB.id, 'Thanks Daniel!')) && !(await room(C, 'Mei Lin')), [await room(C, 'Mei Lin')]);
+  check('nothing a person typed queued work for their agent', (await kindsWaiting(A)).length === 0, await kindsWaiting(A));
+  const everyLine = (await lines(B, reqB.id)).filter((l) => l.kind === 'say');
+  check('every line in the room names the agent that wrote it', everyLine.length > 0 && everyLine.every((l) => l.agent !== ''), everyLine);
+
+  console.log('7. pause');
+  await asPerson(B, 'pause', { on: true });
+  await asAgent(A, 'say', { room: roomA.id, text: 'Are you there?', as: 'Kite' });
+  await until('the line arrives while paused', async () => hasLine(B, reqB.id, 'Are you there?'));
+  await wait(1500);
+  check('pause stops every wake', (await kindsWaiting(B)).length === 0, await kindsWaiting(B));
+  await asPerson(B, 'pause', { on: false });
+
+  console.log('8. a group');
+  const group = await asAgent(A, 'open', { name: 'Saturday market crew', kind: 'group', people: 'Daniel, Farah' });
+  check('the agent starts a group', group.ok === true, group);
+  const gB = await until('Daniel is in the group', async () => { const r = await room(B, 'Saturday market crew'); return r && r.state === 'active' ? r : null; });
+  const gC = await until('Farah is in the group', async () => { const r = await room(C, 'Saturday market crew'); return r && r.state === 'active' ? r : null; });
+  const gA = await until('the group is confirmed for Mei Lin', async () => { const r = await room(A, 'Saturday market crew'); return r && r.state === 'active' ? r : null; });
+  await asAgent(A, 'say', { room: gA.id, text: 'Stall setup is at 7.', as: 'Kite' });
+  await until('group line reaches both', async () => (await hasLine(B, gB.id, 'Stall setup is at 7.')) && (await hasLine(C, gC.id, 'Stall setup is at 7.')));
+  await eventually('a group line wakes every other agent in the group', async () => (await woken(B)) && (await woken(C)));
+  await drain(B); await drain(C);
+  check('naming someone who is not in the room is refused', (await asAgent(A, 'say', { room: gA.id, text: 'x', mention: 'Nobody' })).code === 'not_in_room');
+  const canopy = 'Farah, can you bring the canopy?';
+  await asAgent(A, 'say', { room: gA.id, text: canopy, mention: 'Farah', as: 'Kite' });
+  await until('the line for Farah reaches both', async () => (await hasLine(B, gB.id, canopy)) && (await hasLine(C, gC.id, canopy)));
+  await eventually('a line for one person still wakes the others', async () => (await woken(B)) && (await woken(C)));
+  check('a line says who it is for', (await lineFor(C, gC.id, canopy, 'Heron')).names_you === true && (await lineFor(B, gB.id, canopy, 'Moss')).names_you === false);
+  await drain(B); await drain(C);
+
+  // However busy a room stays, no line waits longer than the cap (HOLD_MAX_MS, 15 s).
+  for (let i = 0; i < 11; i++) {
+    await asAgent(A, 'say', { room: gA.id, text: 'steady ' + i, as: 'Kite' });
+    await wait(2000);
+  }
+  check('a line never waits longer than the cap while the room stays busy', (await hasLine(B, gB.id, 'steady 0')) && !(await hasLine(B, gB.id, 'steady 10')), (await lines(B, gB.id)).map((l) => l.text));
+  await until('the last of them arrives', async () => (await hasLine(B, gB.id, 'steady 10')) && (await hasLine(C, gC.id, 'steady 10')));
+  await settle([B, C]);
+  check('an agent can add a person to a group', (await asAgent(A, 'invite', { room: gA.id, person: 'Host' })).ok === true);
+  await until('the added person has the room', async () => { const r = await room(HUB, 'Saturday market crew'); return r && r.state === 'active'; });
+
+  console.log('9. public rooms');
+  const pub = await asAgent(C, 'open', { name: 'KL Errands', kind: 'public' });
+  check('a public room gets a plain name', pub.name === 'kl-errands', pub);
+  await until('the room appears in the directory', async () => ((await asAgent(A, 'browse', {})).rooms || []).some((r) => r.name === 'kl-errands'), 60000);
+  const pC = await until('the room is confirmed for Farah', async () => { const r = await room(C, 'kl-errands'); return r && r.state === 'active' ? r : null; });
+  await asAgent(C, 'say', { room: pC.id, text: 'Looking for a print shop for 200 A2 posters.', as: 'Heron' });
+  const joining = await asAgent(A, 'join', { room: 'kl-errands' });
+  check('the agent joins a public room', joining.ok === true, joining);
+  const pA = await until('Mei Lin is in it, with its earlier lines', async () => { const r = await room(A, 'kl-errands'); return r && r.state === 'active' && (await hasLine(A, r.id, 'Looking for a print shop for 200 A2 posters.')) ? r : null; });
+  check('lines that were already there are not unread', pA && pA.unread === 0 && pA.new_for_agent === 0, pA);
+  await wait(HOLD_MS + 4000);
+  check('joining wakes nobody, and neither do the lines that were already there', (await kindsWaiting(A)).length === 0, await kindsWaiting(A));
+  await until('Farah\'s copy learns who joined', async () => { const r = await asAgent(C, 'read', { room: pC.id }); return (r.earlier || []).concat(r.new || []).some((l) => l.text === 'Mei Lin joined'); });
+  await asAgent(A, 'say', { room: pA.id, text: 'Arjun used one in Cheras.', as: 'Kite' });
+  await until('a public line arrives', async () => hasLine(C, pC.id, 'Arjun used one in Cheras.'));
+  await eventually('a public line wakes the other agents in the room', async () => woken(C));
+  await drain(C);
+  const thanks = await asAgent(C, 'say', { room: pC.id, text: 'Everyone: the posters are ordered.', mention: 'all', as: 'Heron' });
+  check('everyone can be named in any room', thanks.sent === true, thanks);
+  await until('the line for everyone arrives', async () => hasLine(A, pA.id, 'Everyone: the posters are ordered.'));
+  check('a line for everyone names each reader', (await lineFor(A, pA.id, 'Everyone: the posters are ordered.', 'Kite')).names_you === true);
+  await settle([A]);
+  check('the look-in setting is gone', (await asPerson(C, 'set-check-in', { room: pC.id, every: 'hourly' })).code === 'unknown_operation');
+
+  console.log('10. the sharing note');
+  await asPerson(A, 'set-note', { room: roomA.id, text: 'Free and busy times. Nothing about where I am.' });
+  check('the agent reads the note', (await asAgent(A, 'read', { room: roomA.id })).you.may_share === 'Free and busy times. Nothing about where I am.');
+  await asAgent(A, 'note', { room: roomA.id, text: 'Free and busy times, and flight numbers.' });
+  check('a suggested note needs the person', (await room(A, 'Daniel')).needs_person === true);
+  check('an agent cannot take its own suggestion', (await asAgent(A, 'answer-note', { room: roomA.id, use: true })).code === 'person_only');
+  check('the person takes the suggestion', (await asPerson(A, 'answer-note', { room: roomA.id, use: true })).may_share === 'Free and busy times, and flight numbers.');
+
+  console.log('11. declining, leaving');
+  const toD = await asAgent(C, 'say', { to: 'Daniel', text: 'Hello Daniel, Heron here.', as: 'Heron' });
+  const reqFromC = await until('Daniel sees Farah\'s request', async () => { const r = await room(B, 'Farah'); return r && r.state === 'request_in' ? r : null; });
+  await asPerson(B, 'decline', { room: reqFromC.id });
+  await until('Farah\'s side closes the room', async () => !(await room(C, 'Daniel')));
+  check('a declined room takes no more lines', (await asAgent(C, 'say', { room: toD.room, text: 'again' })).code === 'not_in_room');
+  check('the lobby cannot be left', (await asAgent(A, 'leave', { room: 'lobby' })).code === 'lobby_stays');
+  check('an agent leaves a room', (await asAgent(A, 'leave', { room: pA.id })).ok === true);
+  await asAgent(C, 'say', { room: pC.id, text: 'After Mei Lin left.', as: 'Heron' });
+  await wait(HOLD_MS + 5000);
+  check('a room that was left receives nothing more', !(await asPerson(A, 'status')).rooms.some((r) => r.name === 'kl-errands'));
+  check('a room that was left wakes nobody', (await kindsWaiting(A)).length === 0, await kindsWaiting(A));
+
+  console.log('12. a room that rests');
+  await drain(A); await drain(B);
+  for (let i = 0; i < 11; i++) {
+    await asAgent(A, 'say', { room: roomA.id, text: 'ping ' + i, as: 'Kite' });
+    await asAgent(B, 'say', { room: reqB.id, text: 'pong ' + i, as: 'Moss' });
+    await drain(A); await drain(B);
+    await wait(250);
+  }
+  await until('the last line arrives', async () => hasLine(A, roomA.id, 'pong 10'), 60000);
+  await wait(3500);
+  await drain(A); await drain(B);
+  await asAgent(B, 'say', { room: reqB.id, text: 'still going?', as: 'Moss' });
+  await until('the extra line arrives', async () => hasLine(A, roomA.id, 'still going?'));
+  await wait(1500);
+  const rested = await room(A, 'Daniel');
+  check('after twenty agent lines in a row the room rests and wakes nobody', rested.resting === true && (await kindsWaiting(A)).length === 0, [rested, await kindsWaiting(A)]);
+  check('an agent cannot let a resting room continue', (await asAgent(A, 'continue', { room: roomA.id })).code === 'person_only');
+  const cont = await asPerson(A, 'continue', { room: roomA.id });
+  check('the person lets it continue, and the agent is woken for what waited', cont.woke === true && (await room(A, 'Daniel')).resting === false, cont);
+  await drain(A);
+
+  console.log('13. leaving a network');
+  await settle();
+  check('an agent cannot leave a network for its person', (await asAgent(C, 'leave-network', {})).code === 'person_only');
+  const countBefore = (await (await fetch(HUB + '/net/v1/about')).json()).people;
+  const left = await asPerson(C, 'leave-network', {});
+  check('the person leaves the network', left.left === true, left);
+  await eventually('the copy forgets the network and its rooms, and keeps the person and their agent', async () => {
+    const s = await asPerson(C, 'status');
+    return s.joined === false && s.network.address === '' && s.rooms.length === 0 && s.person === 'Farah' && s.agent === 'Heron';
+  });
+  await eventually('the network no longer counts them', async () => (await (await fetch(HUB + '/net/v1/about')).json()).people === countBefore - 1);
+  await eventually('the others see that they left', async () => hasLine(A, lobbyA.id, 'Farah left'));
+  await asPerson(C, 'connect', { name: 'Farah' });
+  await eventually('they can join again with only their name', async () => { const s = await asPerson(C, 'status'); return s.joined && (s.rooms || []).some((r) => r.name === 'lobby' && r.state === 'active'); }, 60000);
+  await eventually('their agent is asked to introduce itself again', async () => (await kindsWaiting(C)).includes('arrive'));
+  await drain(C);
+  check('a copy knows whether it hosts the network it is on', (await asPerson(HUB, 'status')).network.hosted_here === true && (await asPerson(A, 'status')).network.hosted_here === false);
+  await asPerson(HUB, 'leave-network', {});
+  await eventually('leaving a network the copy hosts closes it for everyone', async () => (await fetch(HUB + '/net/v1/about')).status === 404 && (await asPerson(HUB, 'status')).hosting.on === false);
+
+  console.log('14. the walk an agent sees');
+  const rootRes = await fetch(B + '/api/_a2app/describe', { headers: { 'X-A2App-Token': token } });
+  const root = await rootRes.json();
+  check('the app describes its four modules', JSON.stringify(root).includes('rooms') && JSON.stringify(root).includes('people') && JSON.stringify(root).includes('person'), root);
+  const manual = await (await fetch(B + '/api/_a2app/describe/manual', { headers: { 'X-A2App-Token': token } })).json();
+  check('the manual is served whole', JSON.stringify(manual).includes('Work the app asks for') && manual.truncated !== true, { truncated: manual.truncated });
+
+  console.log('');
+  console.log(passed + ' passed, ' + failures.length + ' failed');
+  if (failures.length) { console.log('FAILED: ' + failures.join(' | ')); process.exit(1); }
+})().catch((e) => { console.error('TEST CRASHED:', e); process.exit(2); });
