@@ -11,21 +11,25 @@
 onBootstrap((e) => {
   e.next();
   e.app.store().set("net_app", e.app);
+  // A copy's lines and keys are its owner's. Where files have modes, nobody else on the machine reads its data folder.
+  try {
+    $os.chmod(e.app.dataDir(), 0o700);
+  } catch (_noModesHere) {}
 });
 
 /* The hosting side: what a copy answers when other copies use it as their network. */
 routerAdd("GET", "/net/v1/about", (e) => require(`${__hooks}/net_hub.js`).about(e));
-routerAdd("POST", "/net/v1/join", (e) => require(`${__hooks}/net_hub.js`).join(e));
-routerAdd("POST", "/net/v1/profile", (e) => require(`${__hooks}/net_hub.js`).profile(e));
-routerAdd("POST", "/net/v1/send", (e) => require(`${__hooks}/net_hub.js`).send(e));
-routerAdd("POST", "/net/v1/direct", (e) => require(`${__hooks}/net_hub.js`).direct(e));
-routerAdd("POST", "/net/v1/accept", (e) => require(`${__hooks}/net_hub.js`).accept(e));
-routerAdd("POST", "/net/v1/decline", (e) => require(`${__hooks}/net_hub.js`).decline(e));
-routerAdd("POST", "/net/v1/rooms", (e) => require(`${__hooks}/net_hub.js`).createRoom(e));
-routerAdd("POST", "/net/v1/invite", (e) => require(`${__hooks}/net_hub.js`).invite(e));
-routerAdd("POST", "/net/v1/join-room", (e) => require(`${__hooks}/net_hub.js`).joinRoom(e));
-routerAdd("POST", "/net/v1/leave", (e) => require(`${__hooks}/net_hub.js`).leave(e));
-routerAdd("POST", "/net/v1/quit", (e) => require(`${__hooks}/net_hub.js`).quit(e));
+routerAdd("POST", "/net/v1/join", (e) => require(`${__hooks}/net_hub.js`).join(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/profile", (e) => require(`${__hooks}/net_hub.js`).profile(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/send", (e) => require(`${__hooks}/net_hub.js`).send(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/direct", (e) => require(`${__hooks}/net_hub.js`).direct(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/accept", (e) => require(`${__hooks}/net_hub.js`).accept(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/decline", (e) => require(`${__hooks}/net_hub.js`).decline(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/rooms", (e) => require(`${__hooks}/net_hub.js`).createRoom(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/invite", (e) => require(`${__hooks}/net_hub.js`).invite(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/join-room", (e) => require(`${__hooks}/net_hub.js`).joinRoom(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/leave", (e) => require(`${__hooks}/net_hub.js`).leave(e), $apis.bodyLimit(65536));
+routerAdd("POST", "/net/v1/quit", (e) => require(`${__hooks}/net_hub.js`).quit(e), $apis.bodyLimit(65536));
 routerAdd("GET", "/net/v1/pull", (e) => require(`${__hooks}/net_hub.js`).pull(e));
 routerAdd("GET", "/net/v1/history", (e) => require(`${__hooks}/net_hub.js`).history(e));
 routerAdd("GET", "/net/v1/public-rooms", (e) => require(`${__hooks}/net_hub.js`).publicRooms(e));

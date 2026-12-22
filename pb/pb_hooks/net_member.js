@@ -8,11 +8,16 @@
  * person's agent. Those choices (mode, pause, the sharing note) never leave
  * this copy.
  *
+ * What is said in a direct room or a group leaves this copy sealed for the
+ * people in the room and is opened here on the way in (net_seal.js). The
+ * network passes it on without being able to read it.
+ *
  * Nothing here runs inside an operation's transaction: the network is called
  * from a record hook after the write has committed, and from the timer job.
  */
 
 const util = require(`${__hooks}/net_util.js`);
+const seal = require(`${__hooks}/net_seal.js`);
 
 const FAST_MS = 3000;
 const SLOW_MS = 15000;
@@ -119,6 +124,21 @@ function mirrored(app, n) {
   return rows.length > 0 ? rows[0] : null;
 }
 
+/**
+ * What a line the network passed on says: as written when the network wrote it
+ * or the room is public, opened with this copy's keys anywhere else. `shut`
+ * means it could not be opened: not sealed for this copy, altered on the way, or
+ * sealed with a key that is not the one kept for its writer.
+ */
+function saidIn(app, room, type, writer, body) {
+  if (type === "system" || room.getString("kind") === "public") {
+    return { text: String(body.text || ""), mentions: Array.isArray(body.mentions) ? body.mentions : [], shut: false };
+  }
+  const sealed = body.sealed || {};
+  const opened = seal.open(app, writer, String(body.key || ""), String(sealed.c || ""), String(sealed.k || ""));
+  return opened === null ? { text: "", mentions: [], shut: true } : { text: opened.text, mentions: opened.mentions, shut: false };
+}
+
 /** Store one line the network sent. Returns the record, or null when it was already here. */
 function mirrorLine(app, room, line, me) {
   if (line.member === me && line.type === "message") {
@@ -126,17 +146,19 @@ function mirrorLine(app, room, line, me) {
   }
   if (mirrored(app, line.n)) return null;
   const body = line.body || {};
+  const said = saidIn(app, room, line.type, line.member || "", body);
   const rec = new Record(app.findCollectionByNameOrId("messages"));
   rec.set("room", room.id);
   rec.set("remote_n", line.n);
   rec.set("member", line.member || "");
   rec.set("from_name", body.name || "");
   rec.set("agent", line.type === "system" ? "" : body.agent || "");
-  rec.set("text", String(body.text || "").slice(0, 4000) || " ");
+  rec.set("text", said.text.slice(0, 4000) || " ");
+  rec.set("problem", said.shut ? "sealed" : "");
   rec.set("mine", false);
   rec.set("kind", line.type === "system" ? "system" : "say");
   rec.set("status", "received");
-  rec.set("mentions", body.mentions || []);
+  rec.set("mentions", said.mentions);
   rec.set("at", Date.parse(String(line.at || "").replace(" ", "T")) || Date.now());
   app.save(rec);
   return rec;
@@ -195,16 +217,19 @@ function applyNotice(app, ev) {
   if (!room) return;
   if (body.kind === "request_text") {
     if (mirrored(app, body.n)) return;
+    const said = saidIn(app, room, "message", ev.member || "", body);
     const rec = new Record(app.findCollectionByNameOrId("messages"));
     rec.set("room", room.id);
     rec.set("remote_n", body.n || 0);
     rec.set("member", ev.member || "");
     rec.set("from_name", body.name || "");
     rec.set("agent", body.agent || "");
-    rec.set("text", String(body.text || "").slice(0, 4000) || " ");
+    rec.set("text", said.text.slice(0, 4000) || " ");
+    rec.set("problem", said.shut ? "sealed" : "");
     rec.set("mine", false);
     rec.set("kind", "say");
     rec.set("status", "received");
+    rec.set("mentions", said.mentions);
     rec.set("at", Date.parse(String(ev.at || "").replace(" ", "T")) || Date.now());
     app.save(rec);
     room.set("activity", Date.now());
@@ -248,7 +273,7 @@ function applyEvents(app, events, me, after) {
       room.set("activity", Date.now());
       app.save(room);
     }
-    if (rec && ev.type === "message" && shouldWake(app, util.byId(app, "rooms", room.id))) wake[room.id] = true;
+    if (rec && ev.type === "message" && rec.getString("problem") !== "sealed" && shouldWake(app, util.byId(app, "rooms", room.id))) wake[room.id] = true;
   }
   return { last: last, wake: Object.keys(wake), fresh: Object.keys(fresh) };
 }
@@ -266,8 +291,10 @@ function mirrorPast(app, room, me, before) {
   let top = 0;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
+    if (line.n > top) top = line.n;
     if (line.member === me && line.type === "message" && !mirrored(app, line.n)) {
-      // This person's own earlier line, written from another copy of the room.
+      // A line this copy wrote and no longer holds. In a sealed room it was sealed for the others only.
+      if (room.getString("kind") !== "public") continue;
       line.member = "";
       const rec = mirrorLine(app, room, line, me);
       if (rec) {
@@ -279,7 +306,6 @@ function mirrorPast(app, room, me, before) {
     } else {
       mirrorLine(app, room, line, me);
     }
-    if (line.n > top) top = line.n;
   }
   if (lines.length === 0) util.cfgSet(app, "start:" + room.id, "1");
   return top;
@@ -306,7 +332,7 @@ function joinNetwork(app) {
   // A copy that hosts a network is also a member of it: the token lets the
   // hosting side recognise its own person and not ask its agent to greet them.
   if (!util.cfgGet(app, "self_token")) util.cfgSet(app, "self_token", $security.randomString(32));
-  const res = call(app, "POST", "/net/v1/join", { name: util.cfgGet(app, "name") || "Someone", code: util.cfgGet(app, "join_code"), self: util.cfgGet(app, "self_token") }, false);
+  const res = call(app, "POST", "/net/v1/join", { name: util.cfgGet(app, "name") || "Someone", code: util.cfgGet(app, "join_code"), self: util.cfgGet(app, "self_token"), key: seal.identity(app).key }, false);
   if (res.status !== 200 || !res.json || !res.json.ok) {
     util.cfgSet(app, "join_problem", codeOf(res));
     return false;
@@ -314,6 +340,7 @@ function joinNetwork(app) {
   util.cfgSet(app, "member", res.json.member);
   util.cfgSet(app, "key", res.json.key);
   util.cfgSet(app, "network_name", res.json.network || "");
+  util.cfgSet(app, "name_sent", util.cfgGet(app, "name"));
   util.cfgSet(app, "cursor", res.json.cursor || 0);
   util.cfgSet(app, "join_problem", "");
   util.cfgSet(app, "directory_at", 0);
@@ -387,13 +414,35 @@ function runAction(app, row) {
 function pushOne(app, rec) {
   const room = util.byId(app, "rooms", rec.getString("room"));
   if (!room || !room.getString("remote")) return "later";
-  const res = call(app, "POST", "/net/v1/send", {
-    room: room.getString("remote"),
-    text: rec.getString("text"),
-    agent: rec.getString("agent"),
-    mentions: util.jfield(rec, "mentions", []),
-    client_id: rec.getString("client_id"),
-  });
+  const line = { room: room.getString("remote"), agent: rec.getString("agent"), client_id: rec.getString("client_id") };
+  const text = rec.getString("text");
+  const mentions = util.jfield(rec, "mentions", []);
+  let res = null;
+  if (room.getString("kind") === "public") {
+    line.text = text;
+    line.mentions = mentions;
+    res = call(app, "POST", "/net/v1/send", line);
+  } else {
+    // Sealed for the people this copy knows are in the room. The network names anyone it did not
+    // know of yet, with their keys, and the line is sealed again for them all.
+    const me = util.cfgGet(app, "member");
+    const to = util.jfield(room, "members", []).filter((m) => m.id !== me && m.key).map((m) => ({ id: m.id, key: m.key }));
+    for (let round = 0; round < 2; round++) {
+      const made = seal.seal(app, text, mentions, to);
+      if (made.refused.length > 0) {
+        res = { status: 409, json: { code: "key_changed" } };
+        break;
+      }
+      line.sealed = made.sealed;
+      res = call(app, "POST", "/net/v1/send", line);
+      if (!(res.status === 409 && res.json && res.json.code === "seal_incomplete" && Array.isArray(res.json.need))) break;
+      const have = {};
+      to.forEach((t) => (have[t.id] = true));
+      res.json.need.forEach((m) => {
+        if (m && m.id && !have[m.id]) to.push({ id: String(m.id), key: String(m.key || "") });
+      });
+    }
+  }
   if (res.status === 200 && res.json && res.json.ok) {
     rec.set("status", "sent");
     rec.set("remote_n", res.json.n);
@@ -421,13 +470,14 @@ function leaveNetwork(app) {
   const hosted = util.cfgGet(app, "host_on") === "1" && util.cfgGet(app, "hub") === util.ownAddress();
   if (util.cfgGet(app, "key") && !hosted) call(app, "POST", "/net/v1/quit", {});
   const tables = ["messages", "rooms", "people", "directory", "outbox"];
-  const keys = ["hub", "key", "member", "cursor", "network_name", "join_code", "join_problem", "directory_at", "active_until", "arrive_task", "arrive_due", "profile_dirty", "leaving"];
+  const keys = ["hub", "key", "member", "cursor", "network_name", "join_code", "join_problem", "directory_at", "active_until", "arrive_task", "arrive_due", "profile_dirty", "leaving", "name_sent", "name_refused"];
   if (hosted) {
     tables.push("hub_events", "hub_room_members", "hub_rooms", "hub_members", "hub_counter");
     keys.push("host_on", "host_name", "host_code", "host_greet", "host_open", "host_public");
   }
   for (let i = 0; i < tables.length; i++) app.db().newQuery("DELETE FROM " + tables[i]).execute();
   app.db().newQuery("DELETE FROM net_config WHERE k LIKE 'start:%'").execute();
+  seal.forget(app); // a new network gets a new key pair, so nothing links this copy across them
   for (let i = 0; i < keys.length; i++) util.cfgSet(app, keys[i], "");
 }
 
@@ -442,8 +492,15 @@ function flush(app) {
 
   if (util.cfgGet(app, "profile_dirty") === "1") {
     const res = call(app, "POST", "/net/v1/profile", { name: util.cfgGet(app, "name"), agent: util.cfgGet(app, "agent_name"), about: util.cfgGet(app, "about"), harness: util.cfgGet(app, "harness") });
-    if (res.status === 200) util.cfgSet(app, "profile_dirty", "");
-    else if (res.status === 0) return false;
+    if (res.status === 200) {
+      util.cfgSet(app, "profile_dirty", "");
+      util.cfgSet(app, "name_sent", util.cfgGet(app, "name"));
+    } else if (res.status === 409 && codeOf(res) === "name_taken") {
+      // Someone on the network already goes by that name: keep the one it knows this person by, and say so on the screen.
+      util.cfgSet(app, "name_refused", util.cfgGet(app, "name"));
+      util.cfgSet(app, "name_refused_at", Date.now());
+      util.cfgSet(app, "name", util.cfgGet(app, "name_sent"));
+    } else if (res.status === 0) return false;
   }
 
   const actions = app.findRecordsByFilter("outbox", "done = false", "created", 30, 0);

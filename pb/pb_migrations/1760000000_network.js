@@ -138,6 +138,7 @@ migrate(
       [
         { type: "text", name: "name", required: true, max: 60 },
         { type: "text", name: "key_hash", required: true, max: 64 },
+        { type: "text", name: "pubkey", max: 64 },
         { type: "text", name: "agent", max: 60 },
         { type: "text", name: "about", max: 300 },
         { type: "text", name: "harness", max: 40 },
@@ -181,7 +182,7 @@ migrate(
         { type: "text", name: "member", max: 32 },
         { type: "select", name: "type", required: true, values: ["message", "system", "room", "notice"], maxSelect: 1 },
         { type: "text", name: "target", max: 32 },
-        { type: "text", name: "body", max: 12000 },
+        { type: "text", name: "body", max: 24000 },
         { type: "text", name: "client_id", max: 64 },
       ],
       [

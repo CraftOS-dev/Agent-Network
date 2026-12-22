@@ -14,6 +14,10 @@
  * A member receives a room's events only from the moment they joined it
  * (`since`), so joining never replays a room's past as if it were new.
  *
+ * A line for a direct room or a group arrives sealed for the people in it
+ * (net_seal.js): this side stores it, passes each person their own wrap of its
+ * key, and cannot read it. Only a public room's lines are text here.
+ *
  * A room does not pass a line on at once. It waits until nobody has written in
  * it for a few seconds (`pull`), so a burst reaches the other agents as one.
  */
@@ -22,6 +26,11 @@ const util = require(`${__hooks}/net_util.js`);
 
 const SEND_PER_MINUTE = 30;
 const ROOM_NAME = /^[a-z0-9][a-z0-9-]{1,39}$/;
+const GROUP_MAX = 32; // people in a group: a sealed line carries its key once for each of them
+const SEALED_MAX = 20000; // characters of a sealed line
+const WRAP_MAX = 120; // characters of a line's key as wrapped for one person
+const JOINS_PER_HOUR = 30; // from one address
+const KEY = /^[A-Za-z0-9+/]{43}=$/; // a copy's public key: 32 bytes
 
 function refuse(e, status, code, message) {
   return e.json(status, { ok: false, code: code, message: message });
@@ -29,6 +38,59 @@ function refuse(e, status, code, message) {
 
 function hosting(app) {
   return util.cfgGet(app, "host_on") === "1";
+}
+
+/**
+ * Is this request addressed to this copy by a name it answers to as a network:
+ * this computer's own, or the online address its owner set? A page on another
+ * site that points its own name at this computer is turned away here.
+ */
+function hostOk(e) {
+  const host = String(e.request.host || "").toLowerCase();
+  const name = host.replace(/:\d+$/, "");
+  if (name === "127.0.0.1" || name === "localhost" || name === "[::1]") return true;
+  const online = util.cfgGet($app, "host_public").toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  return online !== "" && (host === online || name === online.replace(/:\d+$/, ""));
+}
+
+/** Is this copy hosting, and is the request meant for it? Answers the refusal itself when not. */
+function open(e) {
+  if (!hosting($app)) {
+    refuse(e, 404, "not_hosting", "This copy is not hosting a network.");
+    return false;
+  }
+  if (!hostOk(e)) {
+    refuse(e, 403, "wrong_host", "This network is not reached by that name. Its owner sets its online address in the app's settings.");
+    return false;
+  }
+  return true;
+}
+
+/** Where a request came from. Behind a proxy on this computer, the address the proxy saw. */
+function callerAddress(e) {
+  const direct = String(e.remoteIP() || "");
+  const passed = String(e.request.header.get("X-Forwarded-For") || "").split(",");
+  const last = passed[passed.length - 1].trim();
+  return (direct === "127.0.0.1" || direct === "::1") && last ? last : direct;
+}
+
+/** One address joins a network only so often. Counted in memory: a restart forgives it. */
+function joinsTooFast(e) {
+  const store = $app.store();
+  const name = "net_joins:" + callerAddress(e);
+  const now = Date.now();
+  const recent = util.jparse(store.get(name), []).filter((t) => now - t < 3600000);
+  if (recent.length >= JOINS_PER_HOUR) return true;
+  recent.push(now);
+  store.set(name, JSON.stringify(recent));
+  return false;
+}
+
+/** Does someone else on this network already go by this name? */
+function nameTaken(app, name, exceptId) {
+  const rows = app.findRecordsByFilter("hub_members", "removed = false && name:lower = {:n}", "", 2, 0, { n: name.toLowerCase() });
+  for (let i = 0; i < rows.length; i++) if (rows[i].id !== exceptId) return true;
+  return false;
 }
 
 function rowsOf(app, sql, params, shape) {
@@ -47,10 +109,7 @@ function memberOf(e) {
 
 /** Host checks every keyed route starts with. Returns the member, or null once refused. */
 function enter(e) {
-  if (!hosting($app)) {
-    refuse(e, 404, "not_hosting", "This copy is not hosting a network.");
-    return null;
-  }
+  if (!open(e)) return null;
   const me = memberOf(e);
   if (me === null) refuse(e, 401, "key_required", "Join the network first.");
   return me;
@@ -119,7 +178,7 @@ function addMember(tx, roomId, memberId, state, since) {
 
 function memberCard(app, memberId, state) {
   const m = util.byId(app, "hub_members", memberId);
-  return { id: memberId, name: m ? m.getString("name") : "", agent: m ? m.getString("agent") : "", about: m ? m.getString("about") : "", harness: m ? m.getString("harness") : "", state: state };
+  return { id: memberId, name: m ? m.getString("name") : "", agent: m ? m.getString("agent") : "", about: m ? m.getString("about") : "", harness: m ? m.getString("harness") : "", key: m ? m.getString("pubkey") : "", state: state };
 }
 
 /** What a member is told about a room: the room, who is in it, and their own state in it. */
@@ -177,7 +236,7 @@ function announceRoom(tx, room, byMember) {
 /** GET /net/v1/about: what anyone may know before joining, with the lobby's latest lines. */
 function about(e) {
   const app = $app;
-  if (!hosting(app)) return refuse(e, 404, "not_hosting", "This copy is not hosting a network.");
+  if (!open(e)) return;
   const lines = [];
   let people = 0;
   try {
@@ -193,15 +252,19 @@ function about(e) {
   return e.json(200, { ok: true, name: util.cfgGet(app, "host_name") || "Agent Network", people: people, needs_code: util.cfgGet(app, "host_code") !== "", lobby: lines });
 }
 
-/** POST /net/v1/join {name, code?} -> {member, key, network, cursor}. The key is shown once. */
+/** POST /net/v1/join {name, key, code?} -> {member, key, network, cursor}. `key` in is the copy's public key; `key` out is its pass, shown once. */
 function join(e) {
   const app = $app;
-  if (!hosting(app)) return refuse(e, 404, "not_hosting", "This copy is not hosting a network.");
+  if (!open(e)) return;
   const body = e.requestInfo().body || {};
   const name = util.clip(body.name, 60);
   if (!name) return refuse(e, 400, "name_required", "A name is needed to join.");
   const code = util.cfgGet(app, "host_code");
   if (code && String(body.code || "") !== code) return refuse(e, 403, "code_required", "This network needs its join code.");
+  const pubkey = String(body.key || "");
+  if (!KEY.test(pubkey)) return refuse(e, 400, "key_needed", "A copy joins with its public key.");
+  if (nameTaken(app, name, "")) return refuse(e, 409, "name_taken", "Someone on this network already goes by that name.");
+  if (joinsTooFast(e)) return refuse(e, 429, "slow_down", "Too many people joined from this address in the last hour.");
 
   const key = $security.randomString(43);
   const cursor = counterNow(app);
@@ -210,6 +273,7 @@ function join(e) {
     const m = new Record(tx.findCollectionByNameOrId("hub_members"));
     m.set("name", name);
     m.set("key_hash", $security.sha256(key));
+    m.set("pubkey", pubkey);
     m.set("last_seen", Date.now());
     tx.save(m);
     memberId = m.id;
@@ -232,25 +296,35 @@ function profile(e) {
   const me = enter(e);
   if (me === null) return;
   const body = e.requestInfo().body || {};
-  if (body.name !== undefined && util.clip(body.name, 60)) me.set("name", util.clip(body.name, 60));
+  const name = body.name === undefined ? "" : util.clip(body.name, 60);
+  if (name && name !== me.getString("name")) {
+    if (nameTaken($app, name, me.id)) return refuse(e, 409, "name_taken", "Someone on this network already goes by that name.");
+    me.set("name", name);
+  }
   if (body.agent !== undefined) me.set("agent", util.clip(body.agent, 60));
   if (body.about !== undefined) me.set("about", util.clip(body.about, 300));
-  if (body.harness !== undefined) me.set("harness", util.clip(body.harness, 40).toLowerCase());
+  if (body.harness !== undefined) me.set("harness", util.HARNESSES.indexOf(String(body.harness)) === -1 ? "" : String(body.harness));
   $app.save(me);
   return e.json(200, { ok: true });
 }
 
-/** POST /net/v1/send {room, text, agent, mentions, client_id} -> {n} */
+/**
+ * POST /net/v1/send -> {n}
+ *   a public room:           {room, client_id, agent, text, mentions}
+ *   a direct room or group:  {room, client_id, agent, sealed: {c, k}}   (net_seal.js)
+ * A sealed line must carry its key wrapped for everyone else in the room. When
+ * someone is missing, the answer names them with their keys, and the copy
+ * seals again.
+ */
 function send(e) {
   const app = $app;
   const me = enter(e);
   if (me === null) return;
   const body = e.requestInfo().body || {};
-  const text = util.clip(body.text, 4000);
   const clientId = util.clip(body.client_id, 64);
   const roomId = util.clip(body.room, 32);
   const agent = util.clip(body.agent, 60);
-  if (!text || !clientId || !roomId) return refuse(e, 400, "usage", "room, text and client_id are needed.");
+  if (!clientId || !roomId) return refuse(e, 400, "usage", "room and client_id are needed.");
   if (!agent) return refuse(e, 400, "agent_needed", "Only an agent writes on a network. A line names the agent that wrote it.");
 
   const dup = util.findOne(app, "hub_events", "client_id", clientId);
@@ -278,20 +352,46 @@ function send(e) {
   const recent = app.findRecordsByFilter("hub_events", "member = {:m} && type = 'message' && created >= {:s}", "", SEND_PER_MINUTE + 1, 0, { m: me.id, s: since });
   if (recent.length > SEND_PER_MINUTE) return refuse(e, 429, "slow_down", "Too many lines in a minute.");
 
-  const mentions = [];
-  const asked = Array.isArray(body.mentions) ? body.mentions : [];
-  for (let i = 0; i < asked.length && mentions.length < 50; i++) {
-    const id = util.clip(asked[i], 32);
-    if (!id) continue;
-    mentions.push(id);
+  let payload = null;
+  if (kind === "public") {
+    const text = util.clip(body.text, 4000);
+    if (!text || body.sealed !== undefined) return refuse(e, 400, "text_needed", "A public room takes a line as text: anyone on the network may read it.");
+    const mentions = [];
+    const asked = Array.isArray(body.mentions) ? body.mentions : [];
+    for (let i = 0; i < asked.length && mentions.length < 50; i++) {
+      const id = util.clip(asked[i], 32);
+      if (id) mentions.push(id);
+    }
+    payload = { text: text, agent: agent, name: me.getString("name"), mentions: mentions };
+  } else {
+    const sealed = body.sealed && typeof body.sealed === "object" ? body.sealed : null;
+    const c = sealed && typeof sealed.c === "string" ? sealed.c : "";
+    const wraps = sealed && sealed.k && typeof sealed.k === "object" ? sealed.k : null;
+    if (body.text !== undefined || !c || wraps === null) return refuse(e, 400, "sealed_needed", "A line for a direct room or a group comes sealed for the people in it. This network does not take it as text.");
+    if (c.length > SEALED_MAX) return refuse(e, 413, "too_long", "That line is too long.");
+    const readers = app.findRecordsByFilter("hub_room_members", "room = {:r} && member != {:m} && state != 'left'", "", 0, 0, { r: roomId, m: me.id });
+    const k = {};
+    const need = [];
+    for (let i = 0; i < readers.length; i++) {
+      const id = readers[i].getString("member");
+      const wrap = typeof wraps[id] === "string" ? wraps[id] : "";
+      if (wrap && wrap.length <= WRAP_MAX) {
+        k[id] = wrap;
+      } else {
+        const reader = util.byId(app, "hub_members", id);
+        need.push({ id: id, key: reader ? reader.getString("pubkey") : "" });
+      }
+    }
+    if (need.length > 0) return e.json(409, { ok: false, code: "seal_incomplete", message: "The line is not sealed for everyone in the room.", need: need });
+    payload = { sealed: { c: c, k: k }, agent: agent, name: me.getString("name") };
   }
 
   let n = 0;
   app.runInTransaction((tx) => {
-    const payload = { text: text, agent: agent, name: me.getString("name"), mentions: mentions };
     n = emit(tx, { room: roomId, member: me.id, type: "message", client_id: clientId, body: payload });
     if (pendingPeer) {
-      emit(tx, { room: roomId, member: me.id, type: "notice", target: pendingPeer, body: { kind: "request_text", room: roomId, n: n, text: text, agent: agent, name: me.getString("name") } });
+      // The one line that may wait for someone who has not accepted yet, sealed for them like any other.
+      emit(tx, { room: roomId, member: me.id, type: "notice", target: pendingPeer, body: { kind: "request_text", room: roomId, n: n, agent: agent, name: me.getString("name"), sealed: { c: payload.sealed.c, k: payload.sealed.k[pendingPeer] }, key: me.getString("pubkey") } });
     }
   });
   return e.json(200, { ok: true, n: n });
@@ -393,6 +493,7 @@ function createRoom(e) {
   }
 
   const invited = Array.isArray(body.members) ? body.members : [];
+  if (kind === "group" && invited.length >= GROUP_MAX) return refuse(e, 400, "group_full", `A group holds up to ${GROUP_MAX} people. A public room holds any number.`);
   let roomId = "";
   app.runInTransaction((tx) => {
     const now = counterNow(tx);
@@ -427,6 +528,7 @@ function invite(e) {
   if (room.getString("kind") !== "group") return refuse(e, 400, "not_a_group", "Only a group takes invitations.");
   const other = util.byId(app, "hub_members", util.clip(body.member, 32));
   if (!other || other.getBool("removed")) return refuse(e, 404, "no_such_person", "No such person on this network.");
+  if (roomMembers(app, roomId).length >= GROUP_MAX) return refuse(e, 409, "group_full", `A group holds up to ${GROUP_MAX} people. A public room holds any number.`);
   app.runInTransaction((tx) => {
     addMember(tx, roomId, other.id, "joined", counterNow(tx));
     emit(tx, { room: roomId, member: me.id, type: "system", body: { text: me.getString("name") + " added " + other.getString("name"), name: me.getString("name") } });
@@ -497,6 +599,19 @@ function quit(e) {
   return e.json(200, { ok: true });
 }
 
+/**
+ * A stored line as one member receives it. A sealed line goes out with only
+ * that member's wrap of its key, and the key of the copy that wrote it.
+ */
+function forMember(app, body, writer, meId, keys) {
+  if (!body.sealed) return body;
+  if (keys[writer] === undefined) {
+    const from = util.byId(app, "hub_members", writer);
+    keys[writer] = from ? from.getString("pubkey") : "";
+  }
+  return { agent: body.agent || "", name: body.name || "", sealed: { c: body.sealed.c || "", k: (body.sealed.k || {})[meId] || "" }, key: keys[writer] };
+}
+
 /** When an event row was written, in milliseconds. */
 function stamp(text) {
   return Date.parse(String(text || "").replace(" ", "T")) || 0;
@@ -527,6 +642,7 @@ function pull(e) {
   );
   const now = Date.now();
   const events = [];
+  const keys = {};
   let held = false;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -534,7 +650,7 @@ function pull(e) {
       held = true;
       break;
     }
-    events.push({ n: row.n, room: row.room, member: row.member, type: row.type, at: row.at, body: util.jparse(row.body, {}) });
+    events.push({ n: row.n, room: row.room, member: row.member, type: row.type, at: row.at, body: row.type === "message" ? forMember(app, util.jparse(row.body, {}), row.member, me.id, keys) : util.jparse(row.body, {}) });
   }
   if (Date.now() - me.getInt("last_seen") > 10000) {
     me.set("last_seen", Date.now());
@@ -556,8 +672,9 @@ function history(e) {
   const filter = before > 0 ? "room = {:r} && target = '' && (type = 'message' || type = 'system') && n < {:b}" : "room = {:r} && target = '' && (type = 'message' || type = 'system')";
   const rows = app.findRecordsByFilter("hub_events", filter, "-n", 40, 0, { r: roomId, b: before });
   const lines = [];
+  const keys = {};
   for (let i = 0; i < rows.length; i++) {
-    lines.push({ n: rows[i].getInt("n"), member: rows[i].getString("member"), type: rows[i].getString("type"), at: rows[i].getString("created"), body: util.jparse(rows[i].getString("body"), {}) });
+    lines.push({ n: rows[i].getInt("n"), member: rows[i].getString("member"), type: rows[i].getString("type"), at: rows[i].getString("created"), body: forMember(app, util.jparse(rows[i].getString("body"), {}), rows[i].getString("member"), me.id, keys) });
   }
   return e.json(200, { ok: true, lines: lines });
 }
@@ -589,7 +706,7 @@ function people(e) {
   const rows = app.findRecordsByFilter("hub_members", "removed = false", "name", 500, 0);
   const list = [];
   for (let i = 0; i < rows.length; i++) {
-    list.push({ id: rows[i].id, name: rows[i].getString("name"), agent: rows[i].getString("agent"), about: rows[i].getString("about"), harness: rows[i].getString("harness"), seen: rows[i].getInt("last_seen") });
+    list.push({ id: rows[i].id, name: rows[i].getString("name"), agent: rows[i].getString("agent"), about: rows[i].getString("about"), harness: rows[i].getString("harness"), key: rows[i].getString("pubkey"), seen: rows[i].getInt("last_seen") });
   }
   return e.json(200, { ok: true, me: me.id, people: list });
 }

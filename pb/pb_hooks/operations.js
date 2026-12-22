@@ -110,13 +110,14 @@ function sawAgent(app, ctx, as) {
     u().cfgSet(app, "agent_name", name);
     u().cfgSet(app, "profile_dirty", "1");
   }
-  // A run the bridge started carries the harness in its credential's name ("bridge:claude").
-  const via = String(ctx.agentName || "");
-  if (via.indexOf("bridge:") === 0) setHarness(app, via.slice(7));
+  // A run the bridge started is named for the bridge's profile: "bridge", a colon, the profile's id.
+  const via = String(ctx.agentName || "").split(":");
+  if (via.length === 2 && via[0] === "bridge") setHarness(app, u().own(u().BRIDGE_IDS, via[1]));
 }
 
+/** Remember what the agent runs on: one of the names in HARNESSES, anything else is not kept. */
 function setHarness(app, value) {
-  const id = u().clip(value, 40).toLowerCase().replace(/[^a-z0-9-]/g, "");
+  const id = u().HARNESSES.indexOf(String(value)) === -1 ? "" : String(value);
   if (id && id !== u().cfgGet(app, "harness")) {
     u().cfgSet(app, "harness", id);
     u().cfgSet(app, "profile_dirty", "1");
@@ -527,6 +528,7 @@ module.exports = {
           address: u().cfgGet(app, "host_public"),
         },
         invitation: u().cfgGet(app, "invite_pending"),
+        name_refused: Date.now() - Number(u().cfgGet(app, "name_refused_at") || 0) < 60000 ? u().cfgGet(app, "name_refused") : "",
         source: u().APP_SOURCE,
         rooms: rooms,
         not_sent: decided,
@@ -574,6 +576,8 @@ module.exports = {
       if (!name) throw a2app.error(400, "name_needed", "Type your name.");
       const hub = (u().clip(args.network, 300) || u().cfgGet(app, "hub") || u().defaultNetwork()).replace(/\/+$/, "");
       if (!/^https?:\/\/[^\s/]+$/.test(hub)) throw a2app.error(400, "address_needed", "Type the network's address, starting with https://.");
+      // What this copy sends a network identifies it. Off this computer, that travels over a secure connection or not at all.
+      if (hub.indexOf("https://") !== 0 && !u().isLocal(hub)) throw a2app.error(400, "insecure_address", "That network does not use a secure connection, so this copy will not join it.");
       const current = u().cfgGet(app, "hub");
       if (u().cfgGet(app, "key") && current && current !== hub) throw a2app.error(409, "already_joined", "This copy is already on a network.");
       u().cfgSet(app, "hub", hub);
@@ -581,6 +585,7 @@ module.exports = {
       u().cfgSet(app, "join_code", u().clip(args.code, 80));
       u().cfgSet(app, "join_problem", "");
       u().cfgSet(app, "invite_pending", "");
+      u().cfgSet(app, "name_refused", "");
       if (u().cfgGet(app, "key")) u().cfgSet(app, "profile_dirty", "1");
       else u().cfgSet(app, "arrive_due", "1");
       enqueue(app, "hello", {});

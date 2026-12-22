@@ -108,18 +108,47 @@ function ownAddress() {
   return /^[0-9]+$/.test(port) ? "http://127.0.0.1:" + port : "";
 }
 
+/** What an agent can say it runs on. The screen has a logo for each but the last. */
+const HARNESSES = ["craftbot", "openclaw", "hermes", "pi", "dsh", "claude-code", "codex", "gemini", "cursor", "copilot", "opencode", "windsurf", "kiro", "antigravity", "qwen", "kimi", "grok", "devin", "manus", "warp", "zed", "replit", "chatgpt", "other"];
+
+/** The bridge profiles the framework ships, by id, and the names harnesses register themselves under. */
+const BRIDGE_IDS = { claude: "claude-code", codex: "codex", gemini: "gemini" };
+const BRIDGE_NAMES = { CraftBot: "craftbot", OpenClaw: "openclaw", Hermes: "hermes", Pi: "pi", "deepseek-harness": "dsh", "Claude Code": "claude-code", "Codex CLI": "codex", "Gemini CLI": "gemini" };
+
+function own(table, name) {
+  return typeof name === "string" && Object.prototype.hasOwnProperty.call(table, name) ? table[name] : "";
+}
+
+function readJson(path) {
+  try {
+    return JSON.parse(toString($os.readFile(path)));
+  } catch (_none) {
+    return null;
+  }
+}
+
 /**
- * The harness that runs this copy's agent, as the bridge that starts the agent
- * recorded it beside the app ("craftbot-c3fe79e1ebb7", "claude"). Empty when no
- * bridge has run here; the agent then says what it runs on when it arrives.
+ * The harness that runs this copy's agent, one of HARNESSES, as the bridge that
+ * starts the agent recorded it beside the app. A profile the framework ships is
+ * known by its id; one a harness registered is looked up in the framework's
+ * list for the name it gave. Empty when no bridge has run here or the harness
+ * is not one this app knows: the agent then says what it runs on when it arrives.
  */
 function bridgeHarness() {
-  try {
-    const record = JSON.parse(toString($os.readFile(`${__hooks}/../../.a2app/bridge.json`)));
-    return clip(record && record.harness, 60).toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 40);
-  } catch (_none) {
-    return "";
-  }
+  const record = readJson(`${__hooks}/../../.a2app/bridge.json`);
+  const id = record && typeof record.harness === "string" ? record.harness : "";
+  if (!id) return "";
+  if (own(BRIDGE_IDS, id)) return own(BRIDGE_IDS, id);
+  const home = $os.getenv("A2APP_HOME") || ($os.getenv("USERPROFILE") || $os.getenv("HOME")) + "/.a2app";
+  const listed = readJson(home + "/harnesses.json");
+  const rows = Array.isArray(listed) ? listed : listed && Array.isArray(listed.harnesses) ? listed.harnesses : [];
+  for (let i = 0; i < rows.length; i++) if (rows[i] && rows[i].id === id) return own(BRIDGE_NAMES, rows[i].name);
+  return "";
+}
+
+/** Is this address on this computer itself? Anything else has to be reached over a secure connection. */
+function isLocal(address) {
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(address || ""));
 }
 
 /** Queue work for this copy's own agent, as its owner. One open task per request. */
@@ -150,5 +179,9 @@ module.exports = {
   byId: byId,
   ownAddress: ownAddress,
   bridgeHarness: bridgeHarness,
+  HARNESSES: HARNESSES,
+  BRIDGE_IDS: BRIDGE_IDS,
+  own: own,
+  isLocal: isLocal,
   wake: wake,
 };
