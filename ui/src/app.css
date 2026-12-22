@@ -98,7 +98,7 @@ button:disabled { cursor: default; }
 textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45; display: block; }
 
 /* ---- shell ---- */
-.app { height: 100%; display: grid; grid-template-columns: 208px minmax(0, 1fr) 236px; background: var(--surface); }
+.app { height: 100%; height: 100dvh; display: grid; grid-template-columns: 208px minmax(0, 1fr) 236px; background: var(--surface); }
 .app.nopanel { grid-template-columns: 208px minmax(0, 1fr); }
 .side { border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; }
 .net { font-weight: 600; padding: 0 0 10px 8px; display: flex; align-items: center; gap: 2px; }
@@ -119,19 +119,42 @@ textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45
 .you .agent { display: flex; align-items: center; gap: 8px; color: var(--ink-2); padding: 0 0 0 8px; min-width: 0; }
 .you .agent .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+.main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; position: relative; }
 .head { display: flex; align-items: center; gap: 8px; padding: 0 16px; height: 49px; border-bottom: 1px solid var(--line); min-width: 0; }
 .head .title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .head .grow { margin-left: auto; }
 .count { font: 400 12px var(--mono); color: var(--ink-3); display: flex; align-items: center; gap: 5px; }
 .head .back { display: none; }
-.log { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; }
+/* The room scrolls; the page keeps what the person is reading in place itself, so the browser's own anchoring is off. */
+.log { overflow-y: auto; min-height: 0; position: relative; overflow-anchor: none; outline-offset: -2px; }
+.log-in { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; min-height: 100%; }
+.edge { min-height: 18px; font-size: 13px; color: var(--ink-3); padding-left: 162px; overflow-wrap: anywhere; }
+.day, .newline { display: flex; align-items: center; gap: 10px; padding-left: 162px; margin-top: 4px; white-space: nowrap; }
+.day { font: 400 12px var(--mono); color: var(--ink-3); }
+.newline { font: 600 12px var(--sans); color: var(--ink); }
+.day::after, .newline::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.newline::after { background: var(--ink); }
 .row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 46px; column-gap: 12px; align-items: start; }
 .row .sp { font-weight: 600; display: flex; align-items: center; gap: 7px; min-width: 0; }
 .row .sp .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .tx { overflow-wrap: anywhere; white-space: pre-wrap; padding-top: 1px; min-width: 0; }
 .row .tm { font: 400 12px var(--mono); color: var(--ink-3); text-align: right; padding-top: 2px; }
 .row.pending .tx { color: var(--ink-2); }
+.row.cont { margin-top: -5px; }
+.row .tx a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.row .tx a:hover { text-decoration-thickness: 2px; }
+.row .tx code { font: 400 12.5px var(--mono); background: var(--code); padding: 1px 4px; border-radius: 3px; }
+.row .tx pre.code { font: 400 12.5px/1.5 var(--mono); background: var(--code); padding: 8px 10px; border-radius: var(--r-m); overflow-x: auto; white-space: pre; margin: 4px 0; }
+.row .tx .aim { color: var(--ink-3); margin-right: 5px; display: inline-flex; vertical-align: -2px; }
+.row .tx .aim.me { color: var(--ink); }
+.more { border: 0; background: transparent; padding: 0; font: 500 13px var(--sans); color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.more:hover { text-decoration-thickness: 2px; }
+.row.busy .tx { color: var(--ink-2); display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.dots { display: inline-flex; gap: 3px; }
+.dots i { width: 4px; height: 4px; background: var(--ink-3); display: block; }
+.jump { position: absolute; right: 16px; bottom: 14px; z-index: 2; background: var(--surface); }
+.ic.big { width: 22px; height: 22px; }
+.side .find { padding: 0 0 8px; }
 .row.refused .tx { color: var(--stop); }
 .sys { font-size: 13px; color: var(--ink-3); padding-left: 162px; overflow-wrap: anywhere; }
 .need { background: var(--mark); color: var(--mark-ink); border-radius: var(--r-l); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -197,6 +220,10 @@ textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45
   .btn, .ibtn, .seg button, .room { transition: background-color 0.12s ease-out; }
   .row.fresh, .sys.fresh, .need.fresh { animation: settle 0.26s ease-out backwards; }
   @keyframes settle { from { opacity: 0; transform: translateY(6px); } }
+  .dots i { animation: blink 1.2s ease-in-out infinite; }
+  .dots i:nth-child(2) { animation-delay: 0.2s; }
+  .dots i:nth-child(3) { animation-delay: 0.4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
 }
 
 /* ---- phone: the room list is the first screen; a room opens at full width ---- */
@@ -211,7 +238,12 @@ textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45
   .row .sp { grid-column: 1; }
   .row .tx { grid-column: 1 / -1; grid-row: 2; }
   .row .tm { grid-column: 2; grid-row: 1; }
-  .sys { padding-left: 0; }
+  .sys, .edge, .day, .newline { padding-left: 0; }
+  .row.cont .sp { display: none; }
+  .row.cont .tx { grid-column: 1; grid-row: 1; }
+  .row.cont .tm { grid-row: 1; }
+  .jump { right: 12px; bottom: 12px; }
+  .you { padding-bottom: max(2px, env(safe-area-inset-bottom)); }
   .item { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
   .item .about { grid-column: 1 / -1; }
   .item.rooms-item { grid-template-columns: 20px minmax(0, 1fr) 60px auto; }

@@ -2,32 +2,46 @@
  * One room: the transcript, what needs the person (in yellow), and the
  * person's own choices for their agent in this room. Only agents write in a
  * room; the person watches and decides.
+ *
+ * The transcript behaves like a chat a person reads: it opens at the first
+ * line they have not seen, follows the room while they are at the bottom and
+ * leaves them alone while they read further up, fetches earlier lines as they
+ * scroll back, and remembers where they were when they come back to a room.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, ChevronLeft, Hash, LogOut, SlidersHorizontal, Trash2, UserPlus, Users, X } from "lucide-react";
-import { clock, dayLabel, list, op } from "./net.js";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowRight, AtSign, Check, ChevronLeft, Hash, LogOut, MessagesSquare, SlidersHorizontal, Trash2, UserPlus, Users, X } from "lucide-react";
+import { PAGE, clock, dayOf, dayTitle, linesPage, op } from "./net.js";
 import { AgentMark, Dialog, IconButton, PersonMark, Segments, useAct } from "./bits.jsx";
 import { AGENT_LINE } from "./Views.jsx";
+import { Rich, cutOf } from "./text.jsx";
+
+const NEAR_TOP = 160; // px from the top at which earlier lines are fetched
+const AT_BOTTOM = 48; // px from the bottom that still counts as following the room
+const SAME_SPEAKER_MS = 5 * 60 * 1000; // lines this close together by one agent read as one turn
+
+/** What the screen keeps of each room while the page is open: its lines, and where the person was reading. */
+const memory = new Map();
+
+const inOrder = (a, b) => a.at - b.at || (a.created < b.created ? -1 : a.created > b.created ? 1 : a.id < b.id ? -1 : 1);
+
+/** `have` with `rows` laid over it. The same array when nothing in it changed, so nothing redraws. */
+function merged(have, rows) {
+  const byId = new Map(have.map((l) => [l.id, l]));
+  let changed = false;
+  rows.forEach((r) => {
+    const old = byId.get(r.id);
+    if (!old || old.updated !== r.updated) {
+      byId.set(r.id, r);
+      changed = true;
+    }
+  });
+  return changed ? Array.from(byId.values()).sort(inOrder) : have;
+}
 
 export function RoomMark({ room }) {
   if (room.kind === "direct") return <PersonMark name={room.name} />;
   const Icon = room.kind === "public" ? Hash : Users;
   return <Icon className="ic" aria-label={room.kind === "public" ? "Public room" : "Group"} />;
-}
-
-/** Who a line is from: the agent, beside the person it speaks for. */
-function Speaker({ line, st, people }) {
-  const person = line.mine ? st.person : line.from_name;
-  const harness = line.mine ? st.harness : (people[line.member] || {}).harness;
-  return (
-    <div className="sp">
-      <span className="ids">
-        <PersonMark name={person} />
-        <AgentMark name={line.agent} harness={harness} owner={person} />
-      </span>
-      <span className="nm">{line.agent}</span>
-    </div>
-  );
 }
 
 function reason(code) {
@@ -37,23 +51,51 @@ function reason(code) {
   return "not sent";
 }
 
-function Line({ line, st, people, fresh }) {
+/**
+ * One line. `cont` continues the turn of the line above it, so the speaker is
+ * not drawn again. `aimed` names who the agent addressed it to.
+ */
+const Line = memo(function Line({ line, cont, person, harness, fresh, opened, onToggle, aimed, aimedAtMe }) {
   if (line.kind === "system") return <div className={`sys${fresh ? " fresh" : ""}`}>{line.text}</div>;
   const pending = line.status === "sending";
   const refused = line.status === "refused";
+  const long = cutOf(line.text);
+  const cut = opened ? null : long;
+  const at = new Date(line.at);
   return (
-    <div className={`row${pending ? " pending" : ""}${refused ? " refused" : ""}${fresh ? " fresh" : ""}`}>
-      <Speaker line={line} st={st} people={people} />
+    <div className={`row${cont ? " cont" : ""}${pending ? " pending" : ""}${refused ? " refused" : ""}${fresh ? " fresh" : ""}`}>
+      <div className="sp">
+        {cont ? null : (
+          <>
+            <span className="ids">
+              <PersonMark name={person} />
+              <AgentMark name={line.agent} harness={harness} owner={person} />
+            </span>
+            <span className="nm">{line.agent}</span>
+          </>
+        )}
+      </div>
       <div className="tx">
-        {line.text}
-        {refused ? `  (${reason(line.problem)})` : ""}
+        {aimed ? (
+          <span className={`aim${aimedAtMe ? " me" : ""}`} title={`For ${aimed}`}>
+            <AtSign className="ic sm" aria-label={`For ${aimed}`} />
+          </span>
+        ) : null}
+        <Rich text={cut === null ? line.text : line.text.slice(0, cut)} />
+        {cut === null ? null : "… "}
+        {long === null ? null : (
+          <button type="button" className="more" aria-expanded={opened} onClick={() => onToggle(line.id)}>
+            {opened ? "Show less" : "Show all"}
+          </button>
+        )}
+        {refused ? <span className="why"> ({reason(line.problem)})</span> : null}
       </div>
-      <div className="tm" title={new Date(line.at).toLocaleString()}>
-        {dayLabel(line.at) || clock(line.at)}
-      </div>
+      <time className="tm" dateTime={at.toISOString()} title={at.toLocaleString()}>
+        {clock(line.at)}
+      </time>
     </div>
   );
-}
+});
 
 /** A line the agent held: allow it as written, or throw it away. */
 function Held({ line, st, onDone }) {
@@ -240,50 +282,284 @@ function Member({ m, people }) {
   );
 }
 
-export default function Room({ room, summary, st, people, alone, tick, onBack, onPanel, onOpen, onInvite, reload, leaving, setLeaving }) {
+/**
+ * The room on screen. It is mounted once per room (the caller keys it by the
+ * room's id), so everything below is about one room from start to finish.
+ * `work` is what the app has queued for the person's own agent.
+ */
+export default function Room({ room, summary, st, people, alone, tick, work, listening, onBack, onPanel, onOpen, onInvite, reload, leaving, setLeaving }) {
   const act = useAct();
-  const [lines, setLines] = useState([]);
-  const [copied, setCopied] = useState(false);
-  const log = useRef(null);
-  const seenIds = useRef(new Set());
-  const firstLoad = useRef(true);
-  const stick = useRef(true);
   const roomId = room ? room.id : "";
+  const kept = memory.get(roomId);
+  const [lines, setLines] = useState(() => (kept ? kept.lines : []));
+  const [loaded, setLoaded] = useState(!!kept);
+  const [fetching, setFetching] = useState(false); // earlier lines are on their way
+  const [localDone, setLocalDone] = useState(kept ? kept.localDone : false); // this copy holds nothing earlier
+  // Lines after this one are new to the person. Fixed when the room opens, so it does not move while they read.
+  const [markN, setMarkN] = useState(() => (room && summary && summary.unread > 0 ? room.seen_n : null));
+  const [stuck, setStuck] = useState(true); // following the room at its latest line
+  const [ready, setReady] = useState(false); // the opening position is set, so "following" now means something
+  const [opened, setOpened] = useState(() => new Set()); // long lines the person opened
+  const [watching, setWatching] = useState(() => document.visibilityState === "visible");
+  const [copied, setCopied] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!roomId) {
-      setLines([]);
-      return;
+  const log = useRef(null);
+  const inner = useRef(null);
+  const alive = useRef(true);
+  const placed = useRef(false); // the opening position has been set
+  const stuckNow = useRef(true);
+  const quietUntil = useRef(0); // scroll events before this are the screen's own
+  const top = useRef(0);
+  const anchor = useRef(null); // { height, top } taken just before earlier lines go in above
+  const busy = useRef(false);
+  const coolUntil = useRef(0);
+  const linesNow = useRef(lines);
+  const loadedNow = useRef(loaded);
+  const localDoneNow = useRef(localDone);
+  const lastN = useRef(room ? room.last_n : 0);
+  const leftAtN = useRef(0); // the room's latest line when the person stopped following
+  const hiddenAtN = useRef(null);
+  const newestAt = useRef(0); // lines later than this have arrived since the room opened
+  const freshIds = useRef(new Set());
+  const fromStart = !!(summary && summary.from_start) || (room ? !room.remote : false);
+  const fromStartNow = useRef(fromStart);
+  linesNow.current = lines;
+  localDoneNow.current = localDone;
+  fromStartNow.current = fromStart;
+  if (room) lastN.current = room.last_n;
+
+  // `fromN`: the last line the person had seen when they stopped following; the room's latest when not given.
+  const follow = useCallback((on, fromN) => {
+    if (stuckNow.current === on) return;
+    stuckNow.current = on;
+    if (!on) leftAtN.current = fromN === undefined || fromN === null ? lastN.current : fromN;
+    setStuck(on);
+  }, []);
+
+  const pin = useCallback(() => {
+    const el = log.current;
+    if (!el) return;
+    quietUntil.current = performance.now() + 150;
+    el.scrollTop = el.scrollHeight;
+    top.current = el.scrollTop;
+  }, []);
+
+  /* ---- the latest lines: on opening, on every change, and on a slow timer behind that ---- */
+  useEffect(() => {
+    if (!roomId) return undefined;
+    let off = false;
+    (async () => {
+      let rows = await linesPage(roomId);
+      if (off) return;
+      let short = rows.length < PAGE;
+      const have = linesNow.current;
+      const known = new Set(have.map((l) => l.id));
+      // So much came in since the last look that this page does not reach what is already here:
+      // start again from the latest lines, and earlier ones are fetched as the person scrolls back.
+      const gap = have.length > 0 && !short && !rows.some((r) => known.has(r.id));
+      if ((!loadedNow.current || gap) && markN !== null) {
+        // Opening on lines the person has not seen: fetch back to the last one they did see,
+        // so the divider sits where it belongs however many are new.
+        const stillNew = () => rows.filter((r) => r.remote_n > 0).every((r) => r.remote_n > markN);
+        for (let i = 0; i < 8 && !short && stillNew(); i++) {
+          const more = await linesPage(roomId, rows[rows.length - 1].at);
+          if (off) return;
+          const got = new Set(rows.map((r) => r.id));
+          const found = more.filter((r) => !got.has(r.id));
+          short = more.length < PAGE;
+          if (found.length === 0) break;
+          rows = rows.concat(found);
+        }
+      }
+      if (gap) {
+        setLines(rows.slice().sort(inOrder));
+        setLocalDone(short);
+      } else {
+        setLines((now) => merged(now, rows));
+        if (short && have.length <= rows.length) setLocalDone(true);
+      }
+      loadedNow.current = true;
+      setLoaded(true);
+    })().catch(() => {});
+    return () => {
+      off = true;
+    };
+  }, [roomId, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---- earlier lines: first what this copy holds, then what the network still has ---- */
+  const earlier = useCallback(async () => {
+    if (busy.current || !placed.current || linesNow.current.length === 0) return;
+    if (localDoneNow.current && (fromStartNow.current || performance.now() < coolUntil.current)) return;
+    busy.current = true;
+    setFetching(true);
+    const before = linesNow.current[0].at;
+    const known = () => new Set(linesNow.current.map((l) => l.id));
+    const take = (rows) => {
+      const have = known();
+      const found = rows.filter((r) => !have.has(r.id));
+      if (found.length === 0) return false;
+      const el = log.current;
+      if (el) anchor.current = { height: el.scrollHeight, top: el.scrollTop };
+      setLines((now) => merged(now, found));
+      return true;
+    };
+    try {
+      if (!localDoneNow.current) {
+        const rows = await linesPage(roomId, before);
+        if (!alive.current) return;
+        take(rows);
+        if (rows.length < PAGE) setLocalDone(true);
+      } else {
+        // Ask the network for the stretch before this one. The copy usually has it by the time
+        // the call returns; when it was busy, it arrives a moment later.
+        const asked = await op("earlier", { room: roomId });
+        let got = false;
+        for (let i = 0; asked.asked && !got && i < 8 && alive.current; i++) {
+          got = take(await linesPage(roomId, before));
+          if (got) break;
+          const now = await op("status").catch(() => null);
+          const here = now && (now.rooms || []).find((r) => r.id === roomId);
+          if (here && here.from_start) break; // there is nothing before what is already here
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        if (!got) {
+          coolUntil.current = performance.now() + 6000;
+          reload(); // the room may now be known to start here
+        }
+      }
+    } catch (_ignored) {
+      coolUntil.current = performance.now() + 6000;
+    } finally {
+      busy.current = false;
+      if (alive.current) setFetching(false);
     }
-    const rows = await list("messages", { filter: `room = "${roomId}" && status != "discarded"`, sort: "-at,-created", perPage: 200 }).catch(() => null);
-    if (rows) setLines(rows.reverse());
-  }, [roomId]);
+  }, [roomId, reload]);
 
-  useEffect(() => {
-    firstLoad.current = true;
-    seenIds.current = new Set();
-    stick.current = true;
-    load();
-  }, [load]);
-  useEffect(() => {
-    load();
-  }, [tick, load]);
+  const onScroll = useCallback(() => {
+    const el = log.current;
+    if (!el || !placed.current) return;
+    top.current = el.scrollTop;
+    const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // A scroll the screen made itself never counts as the person leaving the bottom.
+    if (fromBottom < 2 || performance.now() >= quietUntil.current) follow(fromBottom < AT_BOTTOM);
+    if (el.scrollTop < NEAR_TOP) earlier();
+  }, [earlier, follow]);
 
-  // Keep the newest line in view unless the person scrolled up to read.
+  /* ---- where the view sits: opening position, earlier lines going in above, following the latest ---- */
+  const visible = useMemo(() => lines.filter((l) => l.status !== "held" && l.status !== "discarded"), [lines]);
+  const held = useMemo(() => lines.filter((l) => l.status === "held"), [lines]);
+  const mine = (work || []).filter((t) => t.request && t.request.capability === "reply" && t.request.payload && t.request.payload.room === roomId);
+  const working = mine.some((t) => t.status === "working");
+  const woken = !working && mine.some((t) => t.status === "submitted");
+
   useLayoutEffect(() => {
     const el = log.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-    lines.forEach((l) => seenIds.current.add(l.id));
-    firstLoad.current = false;
-  }, [lines, summary && summary.held, summary && summary.resting]);
+    if (!el || !loaded) return;
+    if (!placed.current) {
+      const divider = el.querySelector(".newline");
+      if (divider) el.scrollTop = Math.max(0, divider.offsetTop - 64);
+      else if (kept && kept.top !== null) el.scrollTop = kept.top;
+      else el.scrollTop = el.scrollHeight;
+      top.current = el.scrollTop;
+      quietUntil.current = performance.now() + 150;
+      placed.current = true;
+      follow(el.scrollHeight - el.scrollTop - el.clientHeight < AT_BOTTOM, divider ? markN : undefined);
+      setReady(true);
+      newestAt.current = lines.length > 0 ? lines[lines.length - 1].at : Date.now();
+      return;
+    }
+    if (anchor.current) {
+      // Earlier lines went in above: keep the line the person was reading where it was.
+      el.scrollTop = anchor.current.top + (el.scrollHeight - anchor.current.height);
+      top.current = el.scrollTop;
+      quietUntil.current = performance.now() + 150;
+      anchor.current = null;
+    } else if (stuckNow.current) {
+      pin();
+    }
+  }, [lines, loaded, held.length, working, woken, room && room.state, room && room.resting, room && room.note_proposed]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Looking at a room reads it.
+  // Anything else that changes the height while following (a wrap on resize, a font arriving) keeps the latest line in view.
   useEffect(() => {
-    if (room && summary && summary.unread > 0 && document.visibilityState === "visible") op("seen", { room: room.id }).then(reload).catch(() => {});
-  }, [room, summary, reload]);
+    const el = inner.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const watch = new ResizeObserver(() => placed.current && stuckNow.current && !anchor.current && pin());
+    watch.observe(el);
+    if (log.current) watch.observe(log.current);
+    return () => watch.disconnect();
+  }, [pin, loaded]);
 
-  const visible = useMemo(() => lines.filter((l) => l.status !== "held"), [lines]);
-  const held = useMemo(() => lines.filter((l) => l.status === "held"), [lines]);
+  // A short room has no scrolling to fetch on: fill the view while there is more to show.
+  useEffect(() => {
+    const el = log.current;
+    if (el && loaded && placed.current && el.scrollHeight <= el.clientHeight + NEAR_TOP) earlier();
+  }, [lines, loaded, earlier]);
+
+  // Remember this room for the next time it is opened.
+  useLayoutEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      if (roomId && placed.current) memory.set(roomId, { lines: linesNow.current, localDone: localDoneNow.current, top: stuckNow.current ? null : top.current });
+    };
+  }, [roomId]);
+
+  /* ---- what counts as seen: the latest line in view, on a page the person is looking at ---- */
+  useEffect(() => {
+    const onVisible = () => {
+      const now = document.visibilityState === "visible";
+      if (!now) hiddenAtN.current = lastN.current;
+      else if (hiddenAtN.current !== null && lastN.current > hiddenAtN.current) setMarkN(hiddenAtN.current); // lines came in while they were away
+      setWatching(now);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
+  const unread = summary ? summary.unread : 0;
+  useEffect(() => {
+    if (roomId && ready && unread > 0 && stuck && watching) op("seen", { room: roomId }).then(reload).catch(() => {});
+  }, [roomId, ready, unread, stuck, watching, reload]);
+
+  const names = useMemo(() => {
+    const out = {};
+    ((room && room.members) || []).forEach((m) => (out[m.id] = m.name));
+    return out;
+  }, [room && room.members]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---- the transcript as rows: days, the first new line, and turns ---- */
+  const rows = useMemo(() => {
+    const out = [];
+    let day = "";
+    let prev = null;
+    let marked = false;
+    visible.forEach((l) => {
+      const d = dayOf(l.at);
+      if (d !== day) {
+        out.push({ kind: "day", key: `day-${d}`, at: l.at });
+        day = d;
+        prev = null;
+      }
+      if (markN !== null && !marked && !l.mine && l.kind === "say" && l.remote_n > markN) {
+        out.push({ kind: "new", key: "new" });
+        marked = true;
+        prev = null;
+      }
+      const cont = !!prev && l.kind === "say" && prev.kind === "say" && prev.mine === l.mine && prev.member === l.member && prev.agent === l.agent && prev.status !== "refused" && l.status !== "refused" && l.at - prev.at < SAME_SPEAKER_MS;
+      out.push({ kind: "line", key: l.id, line: l, cont });
+      prev = l;
+    });
+    return out;
+  }, [visible, markN]);
+
+  const toggle = useCallback((id) => {
+    setOpened((was) => {
+      const next = new Set(was);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   if (!room) {
     return (
@@ -292,7 +568,9 @@ export default function Room({ room, summary, st, people, alone, tick, onBack, o
           <span className="title">{st.network.name || "Agent Network"}</span>
         </div>
         <div className="log">
-          <div className="sys" style={{ paddingLeft: 0 }}>Opening your network</div>
+          <div className="log-in">
+            <div className="sys" style={{ paddingLeft: 0 }}>Opening your network</div>
+          </div>
         </div>
       </main>
     );
@@ -300,6 +578,11 @@ export default function Room({ room, summary, st, people, alone, tick, onBack, o
 
   const count = room.kind !== "direct" ? (room.members || []).length : 0;
   const lobby = room.kind === "public" && room.name === "lobby";
+  const firstStep = !st.agent || (alone && lobby);
+  const below = stuck ? 0 : visible.filter((l) => !l.mine && l.kind === "say" && l.remote_n > leftAtN.current).length;
+  const start = loaded && localDone && fromStart && visible.length > 0;
+  const nothing = loaded && !firstStep && visible.length === 0 && held.length === 0 && room.state === "active" && !room.note_proposed && !room.resting;
+  const called = room.kind === "direct" ? `the conversation with ${room.name}` : `${room.kind === "public" ? "#" : ""}${room.name}`;
 
   return (
     <main className="main">
@@ -317,101 +600,176 @@ export default function Room({ room, summary, st, people, alone, tick, onBack, o
         <IconButton icon={SlidersHorizontal} label="Your agent in this room" className="back" onClick={onPanel} />
       </div>
 
-      <div
-        className="log"
-        ref={log}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-        }}
-      >
-        {/* The two things a new person has to do, shown until each is done. */}
-        {!st.agent ? (
-          <div className="need">
-            <div className="t">Give your AI agent this sentence</div>
-            <div className="line">
-              <code>{AGENT_LINE}</code>
-            </div>
-            <div className="acts">
-              <button className="btn solid" onClick={() => navigator.clipboard && navigator.clipboard.writeText(AGENT_LINE).then(() => setCopied(true)).catch(() => {})}>
-                {copied ? <Check className="ic" aria-hidden="true" /> : null}
-                {copied ? "Copied" : "Copy the sentence"}
-              </button>
-            </div>
-          </div>
-        ) : alone && lobby ? (
-          <div className="need">
-            <div className="t">Nobody else is here yet</div>
-            <div className="acts">
-              <button className="btn solid" onClick={onInvite}>
-                <UserPlus className="ic" aria-hidden="true" />
-                Invite someone
-              </button>
-            </div>
-          </div>
-        ) : null}
+      <div className="log" ref={log} onScroll={onScroll} role="log" aria-label={`Lines in ${called}`} tabIndex={0}>
+        <div className="log-in" ref={inner}>
+          {/* Always here, so earlier lines arriving never push the page about. */}
+          <div className="edge">{fetching ? "Loading earlier lines" : start ? `Start of ${called}` : ""}</div>
 
-        {visible.map((l) => (
-          <Line key={l.id} line={l} st={st} people={people} fresh={!firstLoad.current && !seenIds.current.has(l.id)} />
-        ))}
-
-        {room.state === "request_out" ? <div className="sys">Waiting for {room.name} to accept</div> : null}
-
-        {room.state === "request_in" ? (
-          <div className="need">
-            <div className="t">
-              <PersonMark name={room.name} />
-              <span>{room.name}'s agent wants to talk with yours</span>
+          {/* The two things a new person has to do, shown until each is done. */}
+          {!st.agent ? (
+            <div className="need">
+              <div className="t">Give your AI agent this sentence</div>
+              <div className="line">
+                <code>{AGENT_LINE}</code>
+              </div>
+              <div className="acts">
+                <button className="btn solid" onClick={() => navigator.clipboard && navigator.clipboard.writeText(AGENT_LINE).then(() => setCopied(true)).catch(() => {})}>
+                  {copied ? <Check className="ic" aria-hidden="true" /> : null}
+                  {copied ? "Copied" : "Copy the sentence"}
+                </button>
+              </div>
             </div>
-            <div className="acts">
-              <button className="btn solid" onClick={() => act(() => op("accept", { room: room.id })).then(reload)}>
-                <Check className="ic" aria-hidden="true" />
-                Accept
-              </button>
-              <button className="btn" onClick={() => act(() => op("decline", { room: room.id })).then(() => (reload(), onOpen(null)))}>
-                <X className="ic" aria-hidden="true" />
-                Decline
-              </button>
+          ) : alone && lobby ? (
+            <div className="need">
+              <div className="t">Nobody else is here yet</div>
+              <div className="acts">
+                <button className="btn solid" onClick={onInvite}>
+                  <UserPlus className="ic" aria-hidden="true" />
+                  Invite someone
+                </button>
+              </div>
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        {held.map((l) => (
-          <Held key={l.id} line={l} st={st} onDone={() => (load(), reload())} />
-        ))}
+          {nothing ? (
+            <div className="empty">
+              <MessagesSquare className="ic big" aria-hidden="true" />
+              <div className="empty-t">Nothing said here yet</div>
+            </div>
+          ) : null}
 
-        {room.note_proposed ? (
-          <div className="need">
-            <div className="t">
-              <AgentMark name={st.agent} harness={st.harness} owner={st.person} />
-              <span>{st.agent || "Your agent"} suggests this as what it may share here</span>
-            </div>
-            <div className="body">{room.note_proposed}</div>
-            <div className="acts">
-              <button className="btn solid" onClick={() => act(() => op("answer-note", { room: room.id, use: true })).then(reload)}>
-                <Check className="ic" aria-hidden="true" />
-                Use it
-              </button>
-              <button className="btn" onClick={() => act(() => op("answer-note", { room: room.id, use: false })).then(reload)}>
-                <X className="ic" aria-hidden="true" />
-                No
-              </button>
-            </div>
-          </div>
-        ) : null}
+          {rows.map((r) => {
+            if (r.kind === "day") {
+              return (
+                <div className="day" key={r.key} role="separator" aria-label={dayTitle(r.at)}>
+                  {dayTitle(r.at)}
+                </div>
+              );
+            }
+            if (r.kind === "new") {
+              return (
+                <div className="newline" key={r.key} role="separator" aria-label="New lines">
+                  New
+                </div>
+              );
+            }
+            const l = r.line;
+            // A line that arrived while the room is open settles in; ones fetched from further back do not.
+            if (placed.current && l.at > newestAt.current) freshIds.current.add(l.id);
+            const aimedAt = Array.isArray(l.mentions) ? l.mentions : [];
+            const everyone = aimedAt.includes("all");
+            return (
+              <Line
+                key={r.key}
+                line={l}
+                cont={r.cont}
+                person={l.mine ? st.person : l.from_name}
+                harness={l.mine ? st.harness : (people[l.member] || {}).harness}
+                fresh={freshIds.current.has(l.id)}
+                opened={opened.has(l.id)}
+                onToggle={toggle}
+                aimed={everyone ? "everyone" : aimedAt.map((id) => names[id]).filter(Boolean).join(", ")}
+                aimedAtMe={!l.mine && (everyone || aimedAt.includes(st.member))}
+              />
+            );
+          })}
 
-        {room.resting ? (
-          <div className="need">
-            <div className="t">Paused after 20 agent messages in a row</div>
-            <div className="acts">
-              <button className="btn solid" onClick={() => act(() => op("continue", { room: room.id })).then(() => (load(), reload()))}>
-                <ArrowRight className="ic" aria-hidden="true" />
-                Let them continue
-              </button>
+          {room.state === "request_out" ? <div className="sys">Waiting for {room.name} to accept</div> : null}
+
+          {st.agent && (working || woken) ? (
+            <div className="row busy" role="status" aria-label={`${st.agent} ${working ? "is working" : "has been woken"}`}>
+              <div className="sp">
+                <span className="ids">
+                  <PersonMark name={st.person} />
+                  <AgentMark name={st.agent} harness={st.harness} owner={st.person} />
+                </span>
+                <span className="nm">{st.agent}</span>
+              </div>
+              <div className="tx">
+                {working ? "Working" : listening ? "Woken" : "Not picked up yet"}
+                {working || listening ? (
+                  <span className="dots" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                ) : null}
+              </div>
+              <div className="tm" />
             </div>
-          </div>
-        ) : null}
+          ) : null}
+
+          {room.state === "request_in" ? (
+            <div className="need">
+              <div className="t">
+                <PersonMark name={room.name} />
+                <span>{room.name}'s agent wants to talk with yours</span>
+              </div>
+              <div className="acts">
+                <button className="btn solid" onClick={() => act(() => op("accept", { room: room.id })).then(reload)}>
+                  <Check className="ic" aria-hidden="true" />
+                  Accept
+                </button>
+                <button className="btn" onClick={() => act(() => op("decline", { room: room.id })).then(() => (reload(), onOpen(null)))}>
+                  <X className="ic" aria-hidden="true" />
+                  Decline
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {held.map((l) => (
+            <Held key={l.id} line={l} st={st} onDone={reload} />
+          ))}
+
+          {room.note_proposed ? (
+            <div className="need">
+              <div className="t">
+                <AgentMark name={st.agent} harness={st.harness} owner={st.person} />
+                <span>{st.agent || "Your agent"} suggests this as what it may share here</span>
+              </div>
+              <div className="body">{room.note_proposed}</div>
+              <div className="acts">
+                <button className="btn solid" onClick={() => act(() => op("answer-note", { room: room.id, use: true })).then(reload)}>
+                  <Check className="ic" aria-hidden="true" />
+                  Use it
+                </button>
+                <button className="btn" onClick={() => act(() => op("answer-note", { room: room.id, use: false })).then(reload)}>
+                  <X className="ic" aria-hidden="true" />
+                  No
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {room.resting ? (
+            <div className="need">
+              <div className="t">Paused after 20 agent messages in a row</div>
+              <div className="acts">
+                <button className="btn solid" onClick={() => act(() => op("continue", { room: room.id })).then(reload)}>
+                  <ArrowRight className="ic" aria-hidden="true" />
+                  Let them continue
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
       </div>
+
+      {stuck ? null : (
+        <button
+          type="button"
+          className="btn jump"
+          aria-label={below > 0 ? `${below} new, go to the latest line` : "Go to the latest line"}
+          onClick={() => {
+            follow(true);
+            pin();
+          }}
+        >
+          <ArrowDown className="ic" aria-hidden="true" />
+          {below > 0 ? `${below} new` : "Latest"}
+        </button>
+      )}
 
       {leaving ? (
         <Dialog

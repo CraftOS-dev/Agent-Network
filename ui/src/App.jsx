@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Compass, Pause, Play, Plus, UserPlus, Users } from "lucide-react";
-import { identity, list, live, op, waitingTasks } from "./net.js";
+import { identity, list, live, op, openTasks } from "./net.js";
 import { AgentMark, PersonMark, useAct } from "./bits.jsx";
 import Room, { RoomMark, RoomPanel } from "./Room.jsx";
 import { Browse, ConnectAgent, Invite, NewRoom, People, Settings, Welcome } from "./Views.jsx";
@@ -47,6 +47,11 @@ export default function App() {
   const [route, setRoute] = useState(routeOf);
   const [tick, setTick] = useState(0);
   const [stuck, setStuck] = useState(false);
+  const [work, setWork] = useState([]);
+  const [down, setDown] = useState(false);
+  const [find, setFind] = useState("");
+  const failed = useRef(0);
+  const [appName, setAppName] = useState("Agent Network");
   const [dialog, setDialog] = useState("");
   const [leaving, setLeaving] = useState(false);
   const [where, setWhere] = useState("list"); // phone: list | main | panel
@@ -58,16 +63,21 @@ export default function App() {
       list("rooms", { filter: 'state != "left"', sort: "-activity", perPage: 300 }).catch(() => null),
       list("people", { sort: "name", perPage: 500 }).catch(() => null),
       list("directory", { sort: "-count", perPage: 300 }).catch(() => null),
-      waitingTasks(),
+      openTasks(),
     ]);
+    // Two calls in a row with no answer: the app itself is not reachable.
+    failed.current = status ? 0 : failed.current + 1;
+    setDown(failed.current >= 2);
     if (status) setSt(Object.assign({}, EMPTY, status));
     if (roomRows) setRooms(roomRows);
     if (people) setPeopleList(people);
     if (dir) setDirectory(dir);
+    setWork(tasks);
     // Work that has waited a minute with nobody taking it means no agent is listening.
     const now = Date.now();
-    const ids = new Set(tasks.map((t) => t.id));
-    tasks.forEach((t) => !firstSeen.current.has(t.id) && firstSeen.current.set(t.id, now));
+    const waiting = tasks.filter((t) => t.status === "submitted");
+    const ids = new Set(waiting.map((t) => t.id));
+    waiting.forEach((t) => !firstSeen.current.has(t.id) && firstSeen.current.set(t.id, now));
     Array.from(firstSeen.current.keys()).forEach((id) => !ids.has(id) && firstSeen.current.delete(id));
     setStuck(Array.from(firstSeen.current.values()).some((seen) => now - seen > 60000));
     setTick((n) => n + 1);
@@ -76,7 +86,7 @@ export default function App() {
   useEffect(() => {
     identity()
       .then((id) => {
-        if (id && id.app) document.title = id.app.name || "Agent Network";
+        if (id && id.app && id.app.name) setAppName(id.app.name);
       })
       .catch(() => {});
     reload();
@@ -120,6 +130,12 @@ export default function App() {
     setWhere("main");
   }, []);
 
+  // The browser tab says how much is new, for a person who has the app open beside other things.
+  const waitingFor = st && st.joined ? st.rooms.reduce((n, r) => n + (r.unread || 0) + (r.needs_person ? 1 : 0), 0) : 0;
+  useEffect(() => {
+    document.title = `${waitingFor > 0 ? `(${waitingFor > 99 ? "99+" : waitingFor}) ` : ""}${appName}`;
+  }, [waitingFor, appName]);
+
   if (!st) return <div className="app nopanel at-list" aria-busy="true" />;
 
   if (!st.joined) {
@@ -138,15 +154,23 @@ export default function App() {
   const listening = !stuck && !!st.agent && st.agent_seen > 0;
   const showPanel = route.view === "room" && current && current.state === "active";
   const alone = peopleList.filter((p) => p.remote !== st.member).length === 0;
+  const key = find.trim().toLowerCase();
+  const shownRooms = rooms.length > 8 && key ? rooms.filter((r) => r.name.toLowerCase().includes(key)) : rooms;
 
   return (
     <div className={`app${showPanel ? "" : " nopanel"} at-${where}`}>
       <nav className="side" aria-label="Rooms">
         <div className="net" title={st.network.name}>
           <span>{st.network.name || "Agent Network"}</span>
+          {down ? <span className="sq away" title="The app is not answering" aria-label="The app is not answering" /> : null}
         </div>
+        {rooms.length > 8 ? (
+          <div className="find">
+            <input id="room-find" className="input" placeholder="Find a room" aria-label="Find a room" value={find} onChange={(e) => setFind(e.target.value)} autoComplete="off" />
+          </div>
+        ) : null}
         <div className="rooms">
-          {rooms.map((r) => {
+          {shownRooms.map((r) => {
             const s = summaries[r.id] || {};
             const on = current && current.id === r.id;
             return (
@@ -225,12 +249,15 @@ export default function App() {
         <Browse directory={directory} rooms={rooms} onOpen={open} onBack={() => setWhere("list")} onNew={() => setDialog("new")} reload={reload} />
       ) : (
         <Room
+          key={current ? current.id : "none"}
           room={current}
           summary={current ? summaries[current.id] : null}
           st={st}
           people={people}
           alone={alone}
           tick={tick}
+          work={work}
+          listening={listening && !st.paused}
           onBack={() => setWhere("list")}
           onPanel={() => setWhere("panel")}
           onOpen={open}

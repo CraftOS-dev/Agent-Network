@@ -41,7 +41,18 @@ export async function list(collection, { filter, sort, perPage = 200 } = {}) {
 }
 
 export const identity = () => request("/api/_a2app");
-export const waitingTasks = () => request("/api/_a2app/tasks?status=submitted").then((j) => (j && j.tasks) || []).catch(() => []);
+/** The work the app has queued for the person's agent that is not finished: waiting, or being done. */
+export const openTasks = () =>
+  Promise.all(["submitted", "working"].map((status) => request(`/api/_a2app/tasks?status=${status}`).then((j) => (j && j.tasks) || []).catch(() => []))).then(([waiting, working]) => waiting.concat(working));
+
+/** How many lines of a room the screen fetches at a time. */
+export const PAGE = 60;
+
+/** One page of a room's lines, newest first: its latest, or the ones written at or before `before`. */
+export function linesPage(roomId, before) {
+  const filter = before ? `room = "${roomId}" && at <= ${Math.floor(before)}` : `room = "${roomId}"`;
+  return list("messages", { filter, sort: "-at,-created", perPage: PAGE });
+}
 export const preview = (hub) => request(`/net/local/preview?hub=${encodeURIComponent(hub)}`).catch(() => ({ ok: false, code: "unreachable" }));
 
 /**
@@ -79,11 +90,21 @@ export function clock(ms) {
   return `${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-export function dayLabel(ms) {
+/** The calendar day a moment falls on, in the person's own time zone. */
+export function dayOf(ms) {
+  const d = new Date(ms || Date.now());
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+/** What to call a day in a transcript: Today, Yesterday, or its date. */
+export function dayTitle(ms) {
   const d = new Date(ms);
-  const today = new Date();
-  if (d.toDateString() === today.toDateString()) return "";
-  return d.toLocaleDateString(undefined, { day: "2-digit", month: "short" });
+  const now = new Date();
+  if (dayOf(ms) === dayOf(now.getTime())) return "Today";
+  if (dayOf(ms) === dayOf(now.getTime() - 86400000)) return "Yesterday";
+  const shape = { weekday: "short", day: "numeric", month: "short" };
+  if (d.getFullYear() !== now.getFullYear()) shape.year = "numeric";
+  return d.toLocaleDateString(undefined, shape);
 }
 
 /* ---- invitations: one short code a person can paste; they never see an address ---- */
