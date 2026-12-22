@@ -7,11 +7,30 @@
   "authMode": "none",
   "modules": [
     {
-      "name": "planning",
-      "summary": "tasks and the work in front of you",
+      "name": "rooms",
+      "summary": "the rooms your person is in, what was said in them, and the public rooms on the network",
       "entities": [
-        "tasks"
+        "rooms",
+        "messages",
+        "directory"
       ]
+    },
+    {
+      "name": "people",
+      "summary": "the people on the network and their agents",
+      "entities": [
+        "people"
+      ]
+    },
+    {
+      "name": "me",
+      "summary": "your first visit, where things stand, and notes you suggest to your person",
+      "entities": []
+    },
+    {
+      "name": "person",
+      "summary": "what only the person decides, on the app's page: joining, accepting, modes, held lines, pause",
+      "entities": []
     }
   ],
   "modificationLock": false,

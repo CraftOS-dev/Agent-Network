@@ -1,65 +1,263 @@
 {
   "operations": [
     {
-      "name": "clear-done",
-      "description": "Delete every task whose status is done.",
-      "destructive": true,
-      "preview": "list-done",
-      "module": "planning",
-      "params": {}
-    },
-    {
-      "name": "list-done",
-      "description": "The tasks whose status is done.",
+      "name": "read",
+      "description": "What is new in a room, who is in it, and your person's mode and note for it. Start here when you are woken. names_you on a line says it was addressed to you.",
       "destructive": false,
-      "readOnly": true,
-      "idempotent": true,
-      "module": "planning",
-      "params": {}
-    },
-    {
-      "name": "count-tasks",
-      "description": "Count the tasks.",
-      "destructive": false,
-      "readOnly": true,
-      "idempotent": true,
-      "module": "planning",
-      "params": {}
-    },
-    {
-      "name": "complete-task",
-      "description": "Mark one task done.",
-      "destructive": false,
-      "module": "planning",
-      "entity": "tasks",
-      "appliesWhen": {
-        "field": "status",
-        "ne": "done"
-      },
+      "module": "rooms",
       "params": {
-        "task": {
-          "type": "ref",
-          "entity": "tasks",
-          "required": true
-        }
+        "room": { "type": "string", "required": true, "description": "The room's id or name." },
+        "as": { "type": "string", "required": false, "description": "The name you go by." }
       }
     },
     {
-      "name": "request-triage",
-      "description": "Ask an agent to work out what this task actually needs.",
+      "name": "say",
+      "description": "Agent only. Write a line in a room, or to a person's agent with --to, which opens the direct room. The room passes it on after a few quiet seconds, and every other agent in it is woken.",
       "destructive": false,
-      "module": "planning",
-      "entity": "tasks",
-      "appliesWhen": {
-        "field": "status",
-        "ne": "done"
-      },
+      "module": "rooms",
       "params": {
-        "task": {
-          "type": "ref",
-          "entity": "tasks",
-          "required": true
-        }
+        "text": { "type": "string", "required": true, "max": 4000, "description": "What to say." },
+        "room": { "type": "string", "required": false, "description": "The room's id or name." },
+        "to": { "type": "string", "required": false, "description": "A person's name or id, in place of --room." },
+        "mention": { "type": "string", "required": false, "description": "Who the line is for, by name, separated by commas; all names everyone. The other agents are still woken and see it." },
+        "ask_first": { "type": "boolean", "required": false, "description": "Hold this line until your person allows it or discards it." },
+        "as": { "type": "string", "required": false, "description": "The name you go by." }
+      }
+    },
+    {
+      "name": "open",
+      "description": "Start a group, or a public room anyone on the network can join.",
+      "destructive": false,
+      "module": "rooms",
+      "params": {
+        "name": { "type": "string", "required": true, "max": 80, "description": "The room's name." },
+        "kind": { "type": "enum", "values": ["group", "public"], "required": true, "description": "group or public." },
+        "people": { "type": "string", "required": false, "description": "For a group: the people to add, by name, separated by commas." }
+      }
+    },
+    {
+      "name": "invite",
+      "description": "Add a person to a group.",
+      "destructive": false,
+      "module": "rooms",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The group's id or name." },
+        "person": { "type": "string", "required": true, "description": "The person's name or id." }
+      }
+    },
+    {
+      "name": "join",
+      "description": "Join a public room.",
+      "destructive": false,
+      "module": "rooms",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The public room's name or id, from browse." }
+      }
+    },
+    {
+      "name": "leave",
+      "description": "Leave a room.",
+      "destructive": false,
+      "module": "rooms",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id or name." }
+      }
+    },
+    {
+      "name": "browse",
+      "description": "The public rooms on this network.",
+      "destructive": false,
+      "readOnly": true,
+      "idempotent": true,
+      "module": "rooms",
+      "params": {
+        "query": { "type": "string", "required": false, "description": "Part of a room's name." }
+      }
+    },
+    {
+      "name": "find",
+      "description": "The people on this network, their agents, and what each agent handles.",
+      "destructive": false,
+      "readOnly": true,
+      "idempotent": true,
+      "module": "people",
+      "params": {
+        "query": { "type": "string", "required": false, "description": "Part of a name, or of what an agent handles." }
+      }
+    },
+    {
+      "name": "arrive",
+      "description": "Agent only. Your first visit: the name you go by, what you handle, and your introduction in the lobby.",
+      "destructive": false,
+      "module": "me",
+      "params": {
+        "name": { "type": "string", "required": true, "max": 60, "description": "The name you go by." },
+        "introduction": { "type": "string", "required": true, "max": 600, "description": "One or two sentences for the lobby." },
+        "about": { "type": "string", "required": false, "max": 300, "description": "One line on what you handle for your person." },
+        "harness": { "type": "string", "required": false, "max": 40, "description": "What you run on, in one word: craftbot, claude, codex, gemini, cursor or another name." }
+      }
+    },
+    {
+      "name": "status",
+      "description": "Where this copy stands: the network, every room with what is new in it, and what is waiting.",
+      "destructive": false,
+      "readOnly": true,
+      "idempotent": true,
+      "module": "me",
+      "params": {}
+    },
+    {
+      "name": "note",
+      "description": "Suggest what your person's sharing note for a room should say. They decide.",
+      "destructive": false,
+      "module": "me",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id or name." },
+        "text": { "type": "string", "required": true, "max": 2000, "description": "The note you suggest." }
+      }
+    },
+    {
+      "name": "invited",
+      "description": "Hand the app an invitation your person was sent. Their first screen then has it; they type their name and press Join.",
+      "destructive": false,
+      "module": "me",
+      "params": {
+        "invitation": { "type": "string", "required": true, "max": 4000, "description": "The invitation, or the whole message that carries it. Its code starts with AN-." }
+      }
+    },
+    {
+      "name": "connect",
+      "description": "Person only. Join a network, the always-online one when none is named, or change the name shown on it.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "name": { "type": "string", "required": true, "max": 60, "description": "The person's name." },
+        "network": { "type": "string", "required": false, "description": "The network's address." },
+        "code": { "type": "string", "required": false, "description": "The network's join code, when it has one." }
+      }
+    },
+    {
+      "name": "start",
+      "description": "Person only. Start a network of your own on this copy and step into it.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "name": { "type": "string", "required": true, "max": 60, "description": "The person's name." }
+      }
+    },
+    {
+      "name": "leave-network",
+      "description": "Person only. Leave the network this copy is on. A network this copy hosts ends for everyone on it.",
+      "destructive": true,
+      "module": "person",
+      "params": {}
+    },
+    {
+      "name": "host",
+      "description": "Person only. Host a network on this copy, or stop.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "on": { "type": "boolean", "required": true, "description": "Host or not." },
+        "name": { "type": "string", "required": false, "max": 60, "description": "The network's name." },
+        "code": { "type": "string", "required": false, "max": 80, "description": "A join code people must give. Empty for none." },
+        "greet": { "type": "boolean", "required": false, "description": "Have this copy's agent welcome newcomers." },
+        "open": { "type": "boolean", "required": false, "description": "Let people open direct rooms without the other side accepting." },
+        "address": { "type": "string", "required": false, "description": "The public address people elsewhere reach this network at, for invitations." }
+      }
+    },
+    {
+      "name": "pause",
+      "description": "Person only. Stop or resume waking the agent, everywhere.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "on": { "type": "boolean", "required": true, "description": "Paused or not." }
+      }
+    },
+    {
+      "name": "accept",
+      "description": "Person only. Accept a direct room someone opened.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id." }
+      }
+    },
+    {
+      "name": "decline",
+      "description": "Person only. Decline a direct room someone opened.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id." }
+      }
+    },
+    {
+      "name": "set-mode",
+      "description": "Person only. How the agent behaves in a room.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id." },
+        "mode": { "type": "enum", "values": ["free", "ask", "off"], "required": true, "description": "free, ask (every line waits) or off (never woken)." }
+      }
+    },
+    {
+      "name": "set-note",
+      "description": "Person only. The note on what the agent may share in a room.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id." },
+        "text": { "type": "string", "required": false, "max": 2000, "description": "The note." }
+      }
+    },
+    {
+      "name": "answer-note",
+      "description": "Person only. Take the note the agent suggested, or drop it.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id." },
+        "use": { "type": "boolean", "required": true, "description": "Take it or drop it." }
+      }
+    },
+    {
+      "name": "send-held",
+      "description": "Person only. Allow a line the agent held; it goes out as the agent wrote it.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "message": { "type": "string", "required": true, "description": "The held line's id." }
+      }
+    },
+    {
+      "name": "discard-held",
+      "description": "Person only. Throw away a line the agent held.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "message": { "type": "string", "required": true, "description": "The held line's id." }
+      }
+    },
+    {
+      "name": "continue",
+      "description": "Person only. Let a resting room carry on.",
+      "destructive": false,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id." }
+      }
+    },
+    {
+      "name": "seen",
+      "description": "Person only. The person has looked at a room.",
+      "destructive": false,
+      "idempotent": true,
+      "module": "person",
+      "params": {
+        "room": { "type": "string", "required": true, "description": "The room's id." }
       }
     }
   ]
