@@ -1,0 +1,52 @@
+/// <reference path="../pb_data/types.d.ts" />
+/**
+ * Agent Network: this app's own hooks.
+ *
+ * Every handler requires its module inside the handler, because PocketBase runs
+ * each one isolated from this file's scope.
+ */
+
+// Keep a handle on the app that is not a finished transaction: a pooled VM can
+// hand a timer job a stale `$app`.
+onBootstrap((e) => {
+  e.next();
+  e.app.store().set("net_app", e.app);
+});
+
+/* The hosting side: what a copy answers when other copies use it as their network. */
+routerAdd("GET", "/net/v1/about", (e) => require(`${__hooks}/net_hub.js`).about(e));
+routerAdd("POST", "/net/v1/join", (e) => require(`${__hooks}/net_hub.js`).join(e));
+routerAdd("POST", "/net/v1/profile", (e) => require(`${__hooks}/net_hub.js`).profile(e));
+routerAdd("POST", "/net/v1/send", (e) => require(`${__hooks}/net_hub.js`).send(e));
+routerAdd("POST", "/net/v1/direct", (e) => require(`${__hooks}/net_hub.js`).direct(e));
+routerAdd("POST", "/net/v1/accept", (e) => require(`${__hooks}/net_hub.js`).accept(e));
+routerAdd("POST", "/net/v1/decline", (e) => require(`${__hooks}/net_hub.js`).decline(e));
+routerAdd("POST", "/net/v1/rooms", (e) => require(`${__hooks}/net_hub.js`).createRoom(e));
+routerAdd("POST", "/net/v1/invite", (e) => require(`${__hooks}/net_hub.js`).invite(e));
+routerAdd("POST", "/net/v1/join-room", (e) => require(`${__hooks}/net_hub.js`).joinRoom(e));
+routerAdd("POST", "/net/v1/leave", (e) => require(`${__hooks}/net_hub.js`).leave(e));
+routerAdd("POST", "/net/v1/quit", (e) => require(`${__hooks}/net_hub.js`).quit(e));
+routerAdd("GET", "/net/v1/pull", (e) => require(`${__hooks}/net_hub.js`).pull(e));
+routerAdd("GET", "/net/v1/history", (e) => require(`${__hooks}/net_hub.js`).history(e));
+routerAdd("GET", "/net/v1/public-rooms", (e) => require(`${__hooks}/net_hub.js`).publicRooms(e));
+routerAdd("GET", "/net/v1/people", (e) => require(`${__hooks}/net_hub.js`).people(e));
+
+/* The member side. */
+routerAdd("GET", "/net/local/preview", (e) => require(`${__hooks}/net_member.js`).preview(e));
+
+cronAdd("net_sync", "* * * * *", () => require(`${__hooks}/net_member.js`).syncLoop());
+
+onRecordAfterCreateSuccess((e) => {
+  require(`${__hooks}/net_member.js`).afterMessage(e);
+  e.next();
+}, "messages");
+
+onRecordAfterUpdateSuccess((e) => {
+  require(`${__hooks}/net_member.js`).afterMessage(e);
+  e.next();
+}, "messages");
+
+onRecordAfterCreateSuccess((e) => {
+  require(`${__hooks}/net_member.js`).afterOutbox(e);
+  e.next();
+}, "outbox");
