@@ -6,7 +6,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { initials } from "./net.js";
-import { harnessLogo } from "./logos.jsx";
+import { agentLogo } from "./logos.jsx";
 
 /** A person: a filled square with their initials. */
 export function PersonMark({ name }) {
@@ -17,10 +17,10 @@ export function PersonMark({ name }) {
   );
 }
 
-/** An agent: an outlined square with its harness's logo, or its first letter. */
+/** An agent: an outlined square with the logo of the harness it runs on, or its first letter. */
 export function AgentMark({ name, harness, owner }) {
   const label = name ? (owner ? `${name}, ${owner}'s agent` : name) : owner ? `${owner}'s agent` : "Agent";
-  const logo = harnessLogo(harness);
+  const logo = agentLogo(harness, name);
   return (
     <span className={`id a${logo ? " logo" : ""}`} title={label} aria-label={label}>
       {logo || String(name || "?").trim().slice(0, 1).toUpperCase()}

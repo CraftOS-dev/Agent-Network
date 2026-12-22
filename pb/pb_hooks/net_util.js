@@ -108,6 +108,20 @@ function ownAddress() {
   return /^[0-9]+$/.test(port) ? "http://127.0.0.1:" + port : "";
 }
 
+/**
+ * The harness that runs this copy's agent, as the bridge that starts the agent
+ * recorded it beside the app ("craftbot-c3fe79e1ebb7", "claude"). Empty when no
+ * bridge has run here; the agent then says what it runs on when it arrives.
+ */
+function bridgeHarness() {
+  try {
+    const record = JSON.parse(toString($os.readFile(`${__hooks}/../../.a2app/bridge.json`)));
+    return clip(record && record.harness, 60).toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 40);
+  } catch (_none) {
+    return "";
+  }
+}
+
 /** Queue work for this copy's own agent, as its owner. One open task per request. */
 function wake(app, type, payload, capability) {
   let fired = null;
@@ -135,5 +149,6 @@ module.exports = {
   findOne: findOne,
   byId: byId,
   ownAddress: ownAddress,
+  bridgeHarness: bridgeHarness,
   wake: wake,
 };
