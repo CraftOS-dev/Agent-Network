@@ -8,10 +8,11 @@
  * screen and a room opens at full width.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Compass, Pause, Play, Plus, UserPlus, Users } from "lucide-react";
+import { Compass, Pause, Play, Plus, Settings2, UserPlus, Users } from "lucide-react";
 import { identity, list, live, op, openTasks } from "./net.js";
 import { AgentMark, PersonMark, useAct, useToast } from "./bits.jsx";
 import Room, { RoomMark, RoomPanel } from "./Room.jsx";
+import { iconFor } from "./icons.jsx";
 import { Browse, ConnectAgent, Invite, NewRoom, People, Settings, Welcome } from "./Views.jsx";
 
 const EMPTY = {
@@ -20,14 +21,15 @@ const EMPTY = {
   agent: "",
   harness: "",
   member: "",
-  network: { address: "", name: "", suggested: "", problem: "", code: "", hosted_here: false },
+  network: { address: "", name: "", icon: "", suggested: "", problem: "", code: "", hosted_here: false },
   invitation: "",
   name_refused: "",
   source: "",
   paused: false,
   agent_seen: 0,
   arrive: "",
-  hosting: { on: false, name: "", code: "", greet: false, open: false, address: "" },
+  hosting: { on: false, name: "", icon: "", code: "", greet: false, open: false, address: "" },
+  refused: "",
   rooms: [],
 };
 
@@ -143,6 +145,11 @@ export default function App() {
   useEffect(() => {
     if (refused) toast(`Someone on this network already goes by ${refused}. Your name was left as it was.`, true);
   }, [refused, toast]);
+  // Something the person asked for that the network did not do, in the network's own words.
+  const turnedDown = st ? st.refused : "";
+  useEffect(() => {
+    if (turnedDown) toast(turnedDown, true);
+  }, [turnedDown, toast]);
 
   if (!st) return <div className="app nopanel at-list" aria-busy="true" />;
 
@@ -162,16 +169,19 @@ export default function App() {
   const listening = !stuck && !!st.agent && st.agent_seen > 0;
   const showPanel = route.view === "room" && current && current.state === "active";
   const alone = peopleList.filter((p) => p.remote !== st.member).length === 0;
+  const NetworkIcon = iconFor(st.network.icon, "network");
   const key = find.trim().toLowerCase();
   const shownRooms = rooms.length > 8 && key ? rooms.filter((r) => r.name.toLowerCase().includes(key)) : rooms;
 
   return (
     <div className={`app${showPanel ? "" : " nopanel"} at-${where}`}>
       <nav className="side" aria-label="Rooms">
-        <div className="net" title={st.network.name}>
+        <button type="button" className="net" title="Network and settings" onClick={() => setDialog("settings")}>
+          <NetworkIcon className="ic" aria-hidden="true" />
           <span>{st.network.name || "Agent Network"}</span>
-          {down ? <span className="sq away" title="The app is not answering" aria-label="The app is not answering" /> : null}
-        </div>
+          {down ? <i className="sq away" title="The app is not answering" aria-label="The app is not answering" /> : null}
+          <Settings2 className="ic sm" aria-hidden="true" />
+        </button>
         {rooms.length > 8 ? (
           <div className="find">
             <input id="room-find" className="input" placeholder="Find a room" aria-label="Find a room" value={find} onChange={(e) => setFind(e.target.value)} autoComplete="off" />
@@ -252,7 +262,7 @@ export default function App() {
       </nav>
 
       {route.view === "people" ? (
-        <People st={st} peopleList={peopleList} rooms={rooms} onOpen={open} onBack={() => setWhere("list")} onInvite={() => setDialog("invite")} />
+        <People st={st} peopleList={peopleList} rooms={rooms} onOpen={open} onBack={() => setWhere("list")} onInvite={() => setDialog("invite")} reload={reload} />
       ) : route.view === "browse" ? (
         <Browse directory={directory} rooms={rooms} onOpen={open} onBack={() => setWhere("list")} onNew={() => setDialog("new")} reload={reload} />
       ) : (
@@ -277,7 +287,7 @@ export default function App() {
       )}
 
       {showPanel ? (
-        <RoomPanel room={current} st={st} listening={listening && !st.paused} people={people} peopleList={peopleList} reload={reload} onLeave={() => setLeaving(true)} onConnect={() => setDialog("connect")} />
+        <RoomPanel room={current} st={st} listening={listening && !st.paused} people={people} peopleList={peopleList} reload={reload} onLeave={() => setLeaving(true)} onConnect={() => setDialog("connect")} onGone={() => open(null)} />
       ) : null}
 
       {dialog === "new" ? <NewRoom st={st} peopleList={peopleList} onClose={() => setDialog("")} onMade={(id) => (setDialog(""), reload(), open(id))} /> : null}

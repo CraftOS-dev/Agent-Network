@@ -101,8 +101,11 @@ textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45
 .app { height: 100%; height: 100dvh; display: grid; grid-template-columns: 208px minmax(0, 1fr) 236px; background: var(--surface); }
 .app.nopanel { grid-template-columns: 208px minmax(0, 1fr); }
 .side { border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; }
-.net { font-weight: 600; padding: 0 0 10px 8px; display: flex; align-items: center; gap: 2px; }
+.net { font: 600 14px var(--sans); height: 32px; padding: 0 8px; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; border-radius: var(--r-s); text-align: left; width: 100%; min-width: 0; flex: none; }
+.net:hover { background: var(--hover); }
 .net span { margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.net > .ic { color: var(--ink-2); }
+.net > .ic.sm { color: var(--ink-3); }
 .rooms { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; }
 .room { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; height: 32px; padding: 0 8px; border-radius: var(--r-s); border: 0; background: transparent; text-align: left; width: 100%; flex: none; }
 .room:hover { background: var(--hover); }
@@ -143,6 +146,23 @@ textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45
 .row.cont { margin-top: -5px; }
 .row .tx .shut { color: var(--ink-3); }
 .head .sealed { color: var(--ink-3); display: inline-flex; }
+/* A room that is the person's to run: its icon and its name change where they are shown. */
+.ibtn.mark { border-color: var(--line); color: var(--ink); }
+.pickwrap { position: relative; display: inline-flex; flex: none; }
+.pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 10; width: 236px; padding: 8px; background: var(--surface); border: 1px solid var(--ink); border-radius: var(--r-l); }
+.icons { display: grid; grid-template-columns: repeat(auto-fill, 30px); gap: 2px; min-width: 0; }
+.icons button { width: 30px; height: 30px; border: 0; background: transparent; border-radius: var(--r-s); display: inline-flex; align-items: center; justify-content: center; color: var(--ink-2); padding: 0; }
+.icons button:hover { background: var(--hover); color: var(--ink); }
+.icons button.on { background: var(--ink); color: var(--surface); }
+.rename { font: 600 15px var(--sans); color: var(--ink); height: var(--ctl); padding: 0 6px; margin-left: -6px; border: 0; background: transparent; border-radius: var(--r-s); display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.rename:hover { background: var(--hover); }
+.rename span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rename .ic { color: var(--ink-3); }
+.rename-in { font: 600 15px var(--sans); max-width: 320px; margin-left: -6px; }
+.pair.manage { grid-template-columns: 1fr 1fr var(--ctl); align-items: center; }
+.item .cell-acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.dialog .frow.tall { align-items: start; }
+.dialog .frow.tall > span { padding-top: 6px; }
 .row .tx a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .row .tx a:hover { text-decoration-thickness: 2px; }
 .row .tx code { font: 400 12.5px var(--mono); background: var(--code); padding: 1px 4px; border-radius: 3px; }
@@ -288,7 +308,6 @@ textarea.input { height: auto; padding: 7px 9px; resize: none; line-height: 1.45
 .acts-list { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .room.act .n { color: var(--ink-2); }
 .room.act:hover .n, .room.act.on .n { color: var(--ink); }
-.net { padding-right: 8px; }
 .you .agent { padding-right: 0; }
 .you .agent .nm { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; color: var(--ink); }
 .you .agent .nm i { font-style: normal; font-size: 12px; color: var(--ink-3); }

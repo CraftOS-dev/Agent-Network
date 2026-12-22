@@ -4,7 +4,7 @@
  * for each lives in its tooltip and its accessible name.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Pencil, X } from "lucide-react";
 import { initials } from "./net.js";
 import { agentLogo } from "./logos.jsx";
 
@@ -56,6 +56,63 @@ export function Segments({ value, options, onChange, wide, disabled, label }) {
         </button>
       ))}
     </div>
+  );
+}
+
+/**
+ * A name the person may change, where it is shown. A click turns it into a
+ * field; Enter or leaving the field saves it, Escape puts it back.
+ */
+export function InlineName({ value, label, max = 80, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(value);
+  const field = useRef(null);
+  const settle = useRef(0);
+  useEffect(() => {
+    if (!editing) setText(value);
+  }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (editing && field.current) {
+      field.current.focus();
+      field.current.select();
+    }
+  }, [editing]);
+  useEffect(() => () => clearTimeout(settle.current), []);
+  const done = (save) => {
+    setEditing(false);
+    const next = text.trim();
+    if (!save || !next || next === value) {
+      setText(value);
+      return;
+    }
+    onSave(next);
+    // Shown as typed until the app answers; back to what it was if the change did not take.
+    clearTimeout(settle.current);
+    settle.current = setTimeout(() => setText((now) => (now === next ? value : now)), 6000);
+  };
+  if (!editing) {
+    return (
+      <button type="button" className="rename" title={label} aria-label={`${label}: ${text}`} onClick={() => setEditing(true)}>
+        <span>{text}</span>
+        <Pencil className="ic sm" aria-hidden="true" />
+      </button>
+    );
+  }
+  return (
+    <input
+      ref={field}
+      className="input rename-in"
+      value={text}
+      maxLength={max}
+      aria-label={label}
+      autoComplete="off"
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => done(true)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") done(true);
+        else if (e.key === "Escape") done(false);
+      }}
+    />
   );
 }
 

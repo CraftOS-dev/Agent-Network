@@ -9,9 +9,10 @@
  * scroll back, and remembers where they were when they come back to a room.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowRight, AtSign, Check, ChevronLeft, Hash, Lock, LogOut, MessagesSquare, SlidersHorizontal, Trash2, UserPlus, Users, X } from "lucide-react";
+import { ArrowDown, ArrowRight, AtSign, Check, ChevronLeft, Lock, LogOut, MessagesSquare, SlidersHorizontal, Trash2, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { PAGE, clock, dayOf, dayTitle, linesPage, op } from "./net.js";
-import { AgentMark, Dialog, IconButton, PersonMark, Segments, useAct } from "./bits.jsx";
+import { AgentMark, Dialog, IconButton, InlineName, PersonMark, Segments, useAct } from "./bits.jsx";
+import { IconPicker, iconFor } from "./icons.jsx";
 import { AGENT_LINE } from "./Views.jsx";
 import { Rich, cutOf } from "./text.jsx";
 
@@ -40,7 +41,7 @@ function merged(have, rows) {
 
 export function RoomMark({ room }) {
   if (room.kind === "direct") return <PersonMark name={room.name} />;
-  const Icon = room.kind === "public" ? Hash : Users;
+  const Icon = iconFor(room.icon, room.kind);
   return <Icon className="ic" aria-label={room.kind === "public" ? "Public room" : "Group"} />;
 }
 
@@ -138,11 +139,26 @@ const MODE_SAYS = {
   off: (agent) => `${agent} is never woken here.`,
 };
 
-/** The person's own choices for their agent in this room, and who is in it. */
-export function RoomPanel({ room, st, listening, people, peopleList, reload, onLeave, onConnect }) {
+/** Whose room this is to run: nobody's when it is a direct room or the lobby. */
+export function standing(room, st) {
+  const fixed = room.kind === "direct" || (room.kind === "public" && room.name === "lobby");
+  const mine = !fixed && !!room.owner && room.owner === st.member;
+  return {
+    // The person who started a room names it and gives it its icon.
+    mine: mine,
+    // They, and the person who hosts the network, can take someone out of it or delete it.
+    manage: !fixed && room.state === "active" && (mine || !!st.network.hosted_here),
+  };
+}
+
+/** The person's own choices for their agent in this room, who is in it, and the room itself when it is theirs to run. */
+export function RoomPanel({ room, st, listening, people, peopleList, reload, onLeave, onConnect, onGone }) {
   const act = useAct();
   const [note, setNote] = useState(room.may_share || "");
   const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState(null); // the person being taken out, while the question is open
+  const [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false);
   const saved = useRef(room.may_share || "");
   const timer = useRef(0);
   useEffect(() => {
@@ -170,6 +186,16 @@ export function RoomPanel({ room, st, listening, people, peopleList, reload, onL
   const inRoom = new Set(members.map((m) => m.id));
   const candidates = peopleList.filter((p) => !inRoom.has(p.remote) && p.remote !== st.member);
   const canLeave = room.state !== "left" && !(room.kind === "public" && room.name === "lobby");
+  const { manage } = standing(room, st);
+  const called = `${room.kind === "public" ? "#" : ""}${room.name}`;
+
+  const run = async (work) => {
+    setBusy(true);
+    const done = await act(work);
+    setBusy(false);
+    reload();
+    return done;
+  };
 
   return (
     <aside className="panel" aria-label="Your agent in this room">
@@ -219,9 +245,9 @@ export function RoomPanel({ room, st, listening, people, peopleList, reload, onL
 
       <div className="grp people-in">
         <span className="lab">People</span>
-        <div className="pair">
+        <div className={`pair${manage ? " manage" : ""}`}>
           {shown.map((m) => (
-            <Member key={m.id} m={m} people={people} />
+            <Member key={m.id} m={m} people={people} manage={manage} onRemove={manage && m.id !== st.member ? () => setRemoving(m) : null} />
           ))}
           {members.length > shown.length ? <div className="more">and {members.length - shown.length} more</div> : null}
         </div>
@@ -238,6 +264,12 @@ export function RoomPanel({ room, st, listening, people, peopleList, reload, onL
           <button className="btn" onClick={onLeave}>
             <LogOut className="ic" aria-hidden="true" />
             Leave room
+          </button>
+        ) : null}
+        {manage ? (
+          <button className="btn" onClick={() => setDeleting(true)}>
+            <Trash2 className="ic" aria-hidden="true" />
+            Delete room
           </button>
         ) : null}
       </div>
@@ -266,11 +298,58 @@ export function RoomPanel({ room, st, listening, people, peopleList, reload, onL
           </div>
         </Dialog>
       ) : null}
+
+      {removing ? (
+        <Dialog
+          title={`Remove ${removing.name} from ${called}`}
+          onClose={() => !busy && setRemoving(null)}
+          footer={
+            <>
+              <button className="btn" disabled={busy} onClick={() => setRemoving(null)}>
+                Keep
+              </button>
+              <button className="btn solid" disabled={busy} onClick={() => run(() => op("remove", { room: room.id, person: removing.id })).then(() => setRemoving(null))}>
+                <UserMinus className="ic" aria-hidden="true" />
+                Remove
+              </button>
+            </>
+          }
+        >
+        </Dialog>
+      ) : null}
+
+      {deleting ? (
+        <Dialog
+          title={members.length > 1 ? `Delete ${called} for all ${members.length} people in it` : `Delete ${called}`}
+          onClose={() => !busy && setDeleting(false)}
+          footer={
+            <>
+              <button className="btn" disabled={busy} onClick={() => setDeleting(false)}>
+                Keep
+              </button>
+              <button
+                className="btn solid"
+                disabled={busy}
+                onClick={() =>
+                  run(() => op("delete-room", { room: room.id })).then((done) => {
+                    setDeleting(false);
+                    if (done) onGone();
+                  })
+                }
+              >
+                <Trash2 className="ic" aria-hidden="true" />
+                Delete room
+              </button>
+            </>
+          }
+        >
+        </Dialog>
+      ) : null}
     </aside>
   );
 }
 
-function Member({ m, people }) {
+function Member({ m, people, manage, onRemove }) {
   const known = people[m.id] || m;
   return (
     <>
@@ -282,6 +361,7 @@ function Member({ m, people }) {
         {m.agent ? <AgentMark name={m.agent} harness={known.harness} owner={m.name} /> : null}
         <span>{m.agent}</span>
       </div>
+      {manage ? onRemove ? <IconButton icon={X} label={`Remove ${m.name}`} onClick={onRemove} /> : <span /> : null}
     </>
   );
 }
@@ -306,6 +386,7 @@ export default function Room({ room, summary, st, people, alone, tick, work, lis
   const [opened, setOpened] = useState(() => new Set()); // long lines the person opened
   const [watching, setWatching] = useState(() => document.visibilityState === "visible");
   const [copied, setCopied] = useState(false);
+  const [picking, setPicking] = useState(false); // the icon choices are open
 
   const log = useRef(null);
   const inner = useRef(null);
@@ -556,6 +637,21 @@ export default function Room({ room, summary, st, people, alone, tick, work, lis
     return out;
   }, [visible, markN]);
 
+  // The icon choices close when the person clicks elsewhere or presses Escape.
+  useEffect(() => {
+    if (!picking) return undefined;
+    const away = (e) => {
+      if (!(e.target instanceof Element) || !e.target.closest(".pickwrap")) setPicking(false);
+    };
+    const key = (e) => e.key === "Escape" && setPicking(false);
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", key);
+    };
+  }, [picking]);
+
   const toggle = useCallback((id) => {
     setOpened((was) => {
       const next = new Set(was);
@@ -586,14 +682,36 @@ export default function Room({ room, summary, st, people, alone, tick, work, lis
   const below = stuck ? 0 : visible.filter((l) => !l.mine && l.kind === "say" && l.remote_n > leftAtN.current).length;
   const start = loaded && localDone && fromStart && visible.length > 0;
   const nothing = loaded && !firstStep && visible.length === 0 && held.length === 0 && room.state === "active" && !room.note_proposed && !room.resting;
+  const { mine: theirs } = standing(room, st);
   const called = room.kind === "direct" ? `the conversation with ${room.name}` : `${room.kind === "public" ? "#" : ""}${room.name}`;
 
   return (
     <main className="main">
       <div className="head">
         <IconButton icon={ChevronLeft} label="Back to rooms" className="back" onClick={onBack} />
-        <RoomMark room={room} />
-        <span className="title">{room.name}</span>
+        {/* A room the person started is theirs to name and to give an icon, right where it is shown. */}
+        {theirs ? (
+          <span className="pickwrap">
+            <button type="button" className="ibtn mark" title="Change this room's icon" aria-label="Change this room's icon" aria-expanded={picking} onClick={() => setPicking((on) => !on)}>
+              <RoomMark room={room} />
+            </button>
+            {picking ? (
+              <div className="pop">
+                <IconPicker
+                  value={room.icon}
+                  kind={room.kind}
+                  onPick={(icon) => {
+                    setPicking(false);
+                    act(() => op("set-icon", { room: room.id, icon })).then(reload);
+                  }}
+                />
+              </div>
+            ) : null}
+          </span>
+        ) : (
+          <RoomMark room={room} />
+        )}
+        {theirs ? <InlineName value={room.name} label="Rename this room" onSave={(name) => act(() => op("rename", { room: room.id, name })).then(reload)} /> : <span className="title">{room.name}</span>}
         {room.kind === "public" ? null : (
           <span className="sealed" title="Sealed: only the people in this room can read it. The network cannot.">
             <Lock className="ic sm" aria-label="Sealed: only the people in this room can read it" />

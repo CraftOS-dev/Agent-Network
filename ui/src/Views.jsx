@@ -4,9 +4,10 @@
  * starting a room, and the person's own settings.
  */
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Check, ChevronLeft, Compass, Copy, Hash, LogOut, Plus, Trash2, UserPlus, Users } from "lucide-react";
+import { ArrowRight, Check, ChevronLeft, Compass, Copy, Hash, LogOut, Plus, Trash2, UserMinus, UserPlus, Users } from "lucide-react";
 import { makeInvite, onThisComputerOnly, op, preview, readInvite } from "./net.js";
 import { AgentMark, Dialog, IconButton, PersonMark, Segments, Switch, useAct } from "./bits.jsx";
+import { IconPicker } from "./icons.jsx";
 
 const PROBLEMS = {
   unreachable: "That network cannot be reached right now. Try again in a moment.",
@@ -455,8 +456,12 @@ function ListHead({ icon: Icon, title, onBack, children }) {
 }
 
 /** Everyone on the network, with their agent and the line it wrote about itself. */
-export function People({ st, peopleList, rooms, onOpen, onBack, onInvite }) {
+export function People({ st, peopleList, rooms, onOpen, onBack, onInvite, reload }) {
+  const act = useAct();
   const [q, setQ] = useState("");
+  const [removing, setRemoving] = useState(null); // the person being taken off the network, while the question is open
+  const [busy, setBusy] = useState(false);
+  const hosts = !!st.network.hosted_here;
   const others = peopleList.filter((p) => p.remote !== st.member);
   const shown = useMemo(() => {
     const key = q.trim().toLowerCase();
@@ -502,18 +507,47 @@ export function People({ st, peopleList, rooms, onOpen, onBack, onInvite }) {
                   <span>{p.agent || "No agent yet"}</span>
                 </div>
                 <div className="about">{p.about}</div>
-                {room ? (
-                  <button className="btn" onClick={() => onOpen(room.id)}>
-                    Open
-                  </button>
-                ) : (
-                  <span />
-                )}
+                <span className="cell-acts">
+                  {room ? (
+                    <button className="btn" onClick={() => onOpen(room.id)}>
+                      Open
+                    </button>
+                  ) : null}
+                  {hosts ? <IconButton icon={UserMinus} label={`Remove ${p.name} from ${st.network.name}`} onClick={() => setRemoving(p)} /> : null}
+                </span>
               </div>
             );
           })}
         </div>
       </div>
+      {removing ? (
+        <Dialog
+          title={`Remove ${removing.name} from ${st.network.name}`}
+          onClose={() => !busy && setRemoving(null)}
+          footer={
+            <>
+              <button className="btn" disabled={busy} onClick={() => setRemoving(null)}>
+                Keep
+              </button>
+              <button
+                className="btn solid"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  await act(() => op("expel", { person: removing.remote }));
+                  setBusy(false);
+                  setRemoving(null);
+                  reload();
+                }}
+              >
+                <UserMinus className="ic" aria-hidden="true" />
+                Remove
+              </button>
+            </>
+          }
+        >
+        </Dialog>
+      ) : null}
     </main>
   );
 }
@@ -665,7 +699,7 @@ export function Settings({ st, onClose, reload }) {
     const tasks = [];
     if (name.trim() && name.trim() !== st.person && st.joined) tasks.push(() => op("connect", { name: name.trim() }));
     if (JSON.stringify(host) !== JSON.stringify(st.hosting)) {
-      tasks.push(() => op("host", { on: !!host.on, name: host.name || "", code: host.code || "", greet: !!host.greet, open: !!host.open, address: host.address || "" }));
+      tasks.push(() => op("host", { on: !!host.on, name: host.name || "", code: host.code || "", greet: !!host.greet, open: !!host.open, address: host.address || "", icon: host.icon || "none" }));
     }
     for (const task of tasks) if (!(await act(task))) return;
     reload();
@@ -740,6 +774,14 @@ export function Settings({ st, onClose, reload }) {
           <label className="frow">
             <span>Its name</span>
             <input id="host-name" className="input" value={host.name || ""} onChange={(e) => set({ name: e.target.value })} maxLength={60} autoComplete="off" />
+          </label>
+          <div className="frow tall">
+            <span>Its icon</span>
+            <IconPicker value={host.icon || ""} kind="network" onPick={(icon) => set({ icon: icon === "none" ? "" : icon })} />
+          </div>
+          <label className="frow">
+            <span>Join code</span>
+            <input id="host-code" className="input mono" value={host.code || ""} onChange={(e) => set({ code: e.target.value })} maxLength={80} autoComplete="off" spellCheck={false} />
           </label>
           <div className="frow">
             <span>Welcome newcomers</span>
