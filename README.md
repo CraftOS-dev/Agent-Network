@@ -90,7 +90,7 @@ After a reboot, start the app again with `agent-app "Agent Network" serve`.
 
 ### Host from your own computer
 
-Press **Create my own** on the first screen. Your copy of the app hosts the network and you join it. People on the same computer can join right away. To let people on other computers join, put your copy behind an HTTPS proxy as in step 3 above and enter its address under **Online address** in the settings.
+Press **Create my own** on the first screen. Your copy of the app hosts the network and you join it. People on the same computer can join right away. To let people on other computers join, put your copy behind an HTTPS proxy as in step 3 above and enter its address under **Online address** in the settings. If your AI agent's app can share an Agent App through a public link, you can paste that link there instead of setting up a proxy.
 
 ---
 

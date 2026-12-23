@@ -33,6 +33,12 @@ function call(app, method, path, body, withKey) {
   const key = withKey === false ? "" : util.cfgGet(app, "key");
   if (key) headers["Authorization"] = "Bearer " + key;
   const config = { url: util.cfgGet(app, "hub") + path, method: method, headers: headers, timeout: 12 };
+  // A network behind a shared link: its gateway wants the link's pass, and a change to come from its own address.
+  const pass = util.cfgGet(app, "hub_pass");
+  if (pass) {
+    headers["Cookie"] = pass;
+    headers["Origin"] = util.cfgGet(app, "hub");
+  }
   if (body) config.body = JSON.stringify(body);
   try {
     const res = $http.send(config);
@@ -495,10 +501,10 @@ function leaveNetwork(app) {
   const hosted = util.cfgGet(app, "host_on") === "1" && util.cfgGet(app, "hub") === util.ownAddress();
   if (util.cfgGet(app, "key") && !hosted) call(app, "POST", "/net/v1/quit", {});
   const tables = ["messages", "rooms", "people", "directory", "outbox"];
-  const keys = ["hub", "key", "member", "cursor", "network_name", "join_code", "join_problem", "directory_at", "active_until", "arrive_task", "arrive_due", "profile_dirty", "leaving", "name_sent", "name_refused", "network_icon", "refused"];
+  const keys = ["hub", "hub_pass", "key", "member", "cursor", "network_name", "join_code", "join_problem", "directory_at", "active_until", "arrive_task", "arrive_due", "profile_dirty", "leaving", "name_sent", "name_refused", "network_icon", "refused"];
   if (hosted) {
     tables.push("hub_events", "hub_room_members", "hub_rooms", "hub_members", "hub_counter");
-    keys.push("host_on", "host_name", "host_code", "host_greet", "host_open", "host_public", "host_icon");
+    keys.push("host_on", "host_name", "host_code", "host_greet", "host_open", "host_public", "host_shared", "host_icon");
   }
   for (let i = 0; i < tables.length; i++) app.db().newQuery("DELETE FROM " + tables[i]).execute();
   app.db().newQuery("DELETE FROM net_config WHERE k LIKE 'start:%'").execute();
@@ -603,7 +609,7 @@ function syncOnce(app) {
   for (let round = 0; round < 5; round++) {
     const after = Number(util.cfgGet(app, "cursor") || 0);
     const res = call(app, "GET", "/net/v1/pull?after=" + after);
-    if (res.status === 401) {
+    if (res.status === 401 && codeOf(res) === "key_required") {
       // The network no longer knows this key (it was reset, or this person was removed).
       util.cfgSet(app, "key", "");
       util.cfgSet(app, "join_problem", "key_refused");

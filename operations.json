@@ -142,7 +142,8 @@
       "params": {
         "name": { "type": "string", "required": true, "max": 60, "description": "The person's name." },
         "network": { "type": "string", "required": false, "description": "The network's address." },
-        "code": { "type": "string", "required": false, "description": "The network's join code, when it has one." }
+        "code": { "type": "string", "required": false, "description": "The network's join code, when it has one." },
+        "pass": { "type": "string", "required": false, "max": 300, "description": "What the network's shared link asks for, from the invitation." }
       }
     },
     {

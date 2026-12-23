@@ -17,6 +17,12 @@ onBootstrap((e) => {
   } catch (_noModesHere) {}
 });
 
+// A link shared so that others can join the network opens the network and not the owner's app.
+routerUse((e) => {
+  if (require(`${__hooks}/net_hub.js`).closedToGuests(e)) return e.json(403, { ok: false, code: "network_only", message: "This address is for joining the network from Agent Network. Paste the invitation in your own copy of the app." });
+  return e.next();
+});
+
 /* The hosting side: what a copy answers when other copies use it as their network. */
 routerAdd("GET", "/net/v1/about", (e) => require(`${__hooks}/net_hub.js`).about(e));
 routerAdd("POST", "/net/v1/join", (e) => require(`${__hooks}/net_hub.js`).join(e), $apis.bodyLimit(65536));

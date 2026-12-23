@@ -520,6 +520,7 @@ module.exports = {
       const recent = app.findRecordsByFilter("messages", "mine = true && (status = 'discarded' || status = 'refused') && at >= {:s}", "-at", 20, 0, { s: Date.now() - 86400000 });
       for (let i = 0; i < recent.length; i++) decided.push({ room: recent[i].getString("room"), text: recent[i].getString("text"), outcome: recent[i].getString("status"), why: recent[i].getString("problem") });
       const arrive = u().cfgGet(app, "arrive_task") ? a2app.task(u().cfgGet(app, "arrive_task")) : null;
+      const online = u().onlineAddress(app);
       return {
         joined: u().cfgGet(app, "key") !== "",
         person: u().cfgGet(app, "name"),
@@ -534,6 +535,7 @@ module.exports = {
           hosted_here: u().cfgGet(app, "host_on") === "1" && u().cfgGet(app, "hub") !== "" && u().cfgGet(app, "hub") === u().ownAddress(),
           problem: u().cfgGet(app, "join_problem"),
           code: isPerson(ctx) ? u().cfgGet(app, "join_code") : "",
+          pass: isPerson(ctx) ? u().cfgGet(app, "hub_pass") : "",
         },
         paused: u().cfgGet(app, "paused") === "1",
         agent_seen: Number(u().cfgGet(app, "agent_seen") || 0),
@@ -545,7 +547,9 @@ module.exports = {
           code: isPerson(ctx) ? u().cfgGet(app, "host_code") : "",
           greet: u().cfgGet(app, "host_greet") === "1",
           open: u().cfgGet(app, "host_open") === "1",
-          address: u().cfgGet(app, "host_public"),
+          address: isPerson(ctx) ? u().cfgGet(app, "host_public") : online.address,
+          online: online.address,
+          pass: isPerson(ctx) ? online.pass : "",
         },
         invitation: u().cfgGet(app, "invite_pending"),
         refused: Date.now() - Number(u().cfgGet(app, "refused_at") || 0) < 60000 ? u().cfgGet(app, "refused") : "",
@@ -596,11 +600,14 @@ module.exports = {
       const name = u().clip(args.name, 60);
       if (!name) throw a2app.error(400, "name_needed", "Type your name.");
       const hub = (u().clip(args.network, 300) || u().cfgGet(app, "hub") || u().defaultNetwork()).replace(/\/+$/, "");
+      if (hub.indexOf("a2app_share=") !== -1) throw a2app.error(400, "old_invitation", "That invitation was made by an older version of the app. Ask for a new one.");
       if (!/^https?:\/\/[^\s/]+$/.test(hub)) throw a2app.error(400, "address_needed", "Type the network's address, starting with https://.");
       // What this copy sends a network identifies it. Off this computer, that travels over a secure connection or not at all.
       if (hub.indexOf("https://") !== 0 && !u().isLocal(hub)) throw a2app.error(400, "insecure_address", "That network does not use a secure connection, so this copy will not join it.");
+      if (args.pass && !u().isPass(args.pass)) throw a2app.error(400, "bad_pass", "That invitation is damaged. Ask for a new one.");
       const current = u().cfgGet(app, "hub");
       if (u().cfgGet(app, "key") && current && current !== hub) throw a2app.error(409, "already_joined", "This copy is already on a network.");
+      if (args.pass || current !== hub) u().cfgSet(app, "hub_pass", args.pass || "");
       u().cfgSet(app, "hub", hub);
       u().cfgSet(app, "name", name);
       u().cfgSet(app, "join_code", u().clip(args.code, 80));
@@ -627,6 +634,7 @@ module.exports = {
       u().cfgSet(app, "host_on", "1");
       if (!u().cfgGet(app, "host_name")) u().cfgSet(app, "host_name", name + "'s network");
       u().cfgSet(app, "hub", here);
+      u().cfgSet(app, "hub_pass", "");
       u().cfgSet(app, "name", name);
       u().cfgSet(app, "join_code", u().cfgGet(app, "host_code"));
       u().cfgSet(app, "join_problem", "");
@@ -658,6 +666,7 @@ module.exports = {
       if (args.greet !== undefined) u().cfgSet(app, "host_greet", args.greet === true ? "1" : "");
       if (args.open !== undefined) u().cfgSet(app, "host_open", args.open === true ? "1" : "");
       if (args.address !== undefined) u().cfgSet(app, "host_public", u().clip(args.address, 300).replace(/\/+$/, ""));
+      if (u().onlineAddress(app).pass) u().cfgSet(app, "host_shared", "1");
       if (args.icon !== undefined) u().cfgSet(app, "host_icon", args.icon === "none" ? "" : args.icon);
       // The invitations this person sends carry the code people now need.
       if (args.code !== undefined && hostsIt(app) && u().cfgGet(app, "key")) u().cfgSet(app, "join_code", u().cfgGet(app, "host_code"));

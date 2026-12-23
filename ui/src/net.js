@@ -113,8 +113,8 @@ const toB64 = (text) => btoa(unescape(encodeURIComponent(text))).replace(/\+/g, 
 const fromB64 = (code) => decodeURIComponent(escape(atob(code.replace(/-/g, "+").replace(/_/g, "/"))));
 
 /** The invitation for a network: its address, its join code and its name, as one code. */
-export function makeInvite({ address, code, name }) {
-  return "AN-" + toB64(JSON.stringify({ a: address, c: code || "", n: name || "" }));
+export function makeInvite({ address, pass, code, name }) {
+  return "AN-" + toB64(JSON.stringify(Object.assign({ a: address, c: code || "", n: name || "" }, pass ? { p: pass } : {})));
 }
 
 /** Read an invitation out of whatever the person pasted. Null when there is none in it. */
@@ -124,7 +124,7 @@ export function readInvite(text) {
   try {
     const data = JSON.parse(fromB64(found[0].slice(3)));
     if (!data || typeof data.a !== "string" || !/^https?:\/\//.test(data.a)) return null;
-    return { address: data.a, code: data.c || "", name: data.n || "" };
+    return { address: data.a, pass: typeof data.p === "string" ? data.p : "", code: data.c || "", name: data.n || "" };
   } catch (_bad) {
     return null;
   }

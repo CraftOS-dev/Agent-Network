@@ -248,7 +248,7 @@ export function Welcome({ st, reload }) {
   };
   const begin = () => {
     const person = name.trim();
-    if (chosen === "invited") run(() => op("connect", { name: person, network: invite.address, code: invite.code || undefined }));
+    if (chosen === "invited") run(() => op("connect", { name: person, network: invite.address, pass: invite.pass || undefined, code: invite.code || undefined }));
     else if (chosen === "online") run(() => op("connect", { name: person, network: suggested }));
     else run(() => op("start", { name: person }));
   };
@@ -354,8 +354,9 @@ function inviteMessage(st, code) {
 /** An invitation to send to someone: one message to copy. */
 export function Invite({ st, onClose, onSettings, reload }) {
   const act = useAct();
-  const address = st.hosting.on ? st.hosting.address || st.network.address : st.network.address;
-  const message = inviteMessage(st, makeInvite({ address, code: st.network.code, name: st.network.name }));
+  const own = st.hosting.on && !!st.hosting.online;
+  const address = own ? st.hosting.online : st.network.address;
+  const message = inviteMessage(st, makeInvite({ address, pass: own ? st.hosting.pass : st.network.pass, code: st.network.code, name: st.network.name }));
   const local = onThisComputerOnly(address);
   const suggested = st.network.suggested || "";
   const [face, setFace] = useState(null);

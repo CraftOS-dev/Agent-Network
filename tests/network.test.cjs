@@ -14,6 +14,7 @@
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const crypto = require('crypto');
 
 const HUB = 'http://127.0.0.1:' + (process.env.NET_HUB_PORT || 18090);
 const A = 'http://127.0.0.1:' + (process.env.NET_A_PORT || 18091);
@@ -115,6 +116,29 @@ const namedAs = (base, pathName, host) => new Promise((resolve) => {
   req.on('error', () => resolve(0));
   req.end();
 });
+/**
+ * A shared link in front of a copy, as the program that shares it makes one: every
+ * request needs the link's cookie, a change needs the link's own origin, and what
+ * passes reaches the copy as if its owner's page had sent it.
+ */
+function sharedLink(base, id) {
+  const secret = crypto.randomBytes(32).toString('base64url');
+  const pass = 'craftbot_share_' + crypto.createHash('sha256').update(id + secret).digest('hex').slice(0, 16) + '=' + secret;
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const own = 'http://127.0.0.1:' + server.address().port;
+      if (!(req.headers.cookie || '').split('; ').includes(pass)) { res.writeHead(401); return res.end('Use the complete share link.'); }
+      if (req.method !== 'GET' && req.headers.origin !== own) { res.writeHead(403); return res.end('A same-origin request is required.'); }
+      const at = new URL(base);
+      const headers = Object.assign({}, req.headers, { host: at.host, origin: base, 'cf-ray': 'test' });
+      delete headers.cookie;
+      const on = http.request({ host: at.hostname, port: at.port, path: req.url, method: req.method, headers }, (up) => { res.writeHead(up.statusCode, up.headers); up.pipe(res); });
+      on.on('error', () => { res.writeHead(502); res.end(); });
+      req.pipe(on);
+    });
+    server.listen(0, '127.0.0.1', () => { const address = 'http://127.0.0.1:' + server.address().port; resolve({ address, pass, link: address + '/?a2app_share=' + secret, close: () => { server.closeAllConnections(); server.close(); } }); });
+  });
+}
 /** Every line of a room that a copy holds, as its own agent can list them. */
 const stored = async (base, roomId) => {
   const res = await fetch(base + '/api/collections/messages/records?perPage=500&skipTotal=1&filter=' + encodeURIComponent('room = "' + roomId + '"'), { headers: { 'X-A2App-Token': token } });
@@ -517,6 +541,34 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   await eventually('the others see that they left', async () => hasLine(A, lobbyA.id, 'Farah left'));
   await asPerson(C, 'connect', { name: 'Daniel' });
   await eventually('a network takes nobody in under a name someone there already uses', async () => (await asPerson(C, 'status')).network.problem === 'name_taken');
+  const appId = (await (await fetch(HUB + '/api/_a2app')).json()).app.id;
+  const shared = await sharedLink(HUB, appId);
+  const through = (p, init) => fetch(shared.address + p, Object.assign({ headers: { Cookie: shared.pass } }, init));
+  check('a shared link opens the whole app until the network uses it', (await through('/api/collections/rooms/records')).status === 200);
+  await asPerson(HUB, 'host', { on: true, address: shared.link });
+  const putOnline = (await asPerson(HUB, 'status')).hosting;
+  check('a shared link given as the online address becomes a plain address and what opens it', putOnline.online === shared.address && putOnline.pass === shared.pass && putOnline.address === shared.link, putOnline);
+  const agentSees = (await asAgent(HUB, 'status')).hosting;
+  check('an agent does not see what opens it', agentSees.pass === '' && agentSees.address === shared.address, agentSees);
+  check('through the link, the network answers', (await through('/net/v1/about')).status === 200);
+  check('and the owner\'s app does not: not its page, its rooms or its operations', (await through('/')).status === 403 && (await through('/api/collections/rooms/records')).status === 403 && (await through('/api/ops/pause', { method: 'POST', headers: { Cookie: shared.pass, Origin: shared.address, 'Content-Type': 'application/json' }, body: '{}' })).status === 403);
+  check('the owner still opens the app on their own computer', (await fetch(HUB + '/')).status === 200);
+  check('an invitation holding the whole link is refused with the reason', (await asPerson(C, 'connect', { name: 'Farah', network: shared.link })).code === 'old_invitation');
+  check('something else in place of what opens the link is refused', (await asPerson(C, 'connect', { name: 'Farah', network: shared.address, pass: 'session=1; other=2' })).code === 'bad_pass');
+  await asPerson(C, 'connect', { name: 'Farah', network: shared.address, pass: shared.pass });
+  await eventually('a copy joins through the shared link', async () => { const s = await asPerson(C, 'status'); return s.joined && s.network.address === shared.address && (s.rooms || []).some((r) => r.name === 'lobby' && r.state === 'active'); }, 60000);
+  await asAgent(C, 'arrive', { name: 'Heron', about: 'Farah\'s shop', introduction: 'Heron, in through the link.' });
+  await eventually('what its agent writes reaches the others', async () => hasLine(A, lobbyA.id, 'Heron, in through the link.'), 60000);
+  await asAgent(A, 'say', { room: lobbyA.id, text: 'Welcome in, Heron.', as: 'Kite' });
+  await eventually('and what they write reaches it', async () => { const lobby = await room(C, 'lobby'); return hasLine(C, lobby.id, 'Welcome in, Heron.'); }, 60000);
+  shared.close();
+  await asPerson(HUB, 'host', { on: true, address: '' });
+  check('the link stays closed to everything but the network after the address is taken away', (await fetch(HUB + '/api/collections/rooms/records', { headers: { 'Cf-Ray': 'test', Origin: HUB } })).status === 403);
+  await drain(C);
+  await asPerson(C, 'leave-network', {});
+  await eventually('a copy leaves a network whose link is closed', async () => (await asPerson(C, 'status')).network.address === '', 60000);
+  await asPerson(HUB, 'expel', { person: 'Farah' });
+  await eventually('and the host frees the name', async () => (await table(HUB, 'hub_members', "name = 'Farah' && removed = false")).length === 0);
   await asPerson(C, 'connect', { name: 'Farah' });
   await eventually('they can join again with only their name', async () => { const s = await asPerson(C, 'status'); return s.joined && (s.rooms || []).some((r) => r.name === 'lobby' && r.state === 'active'); }, 60000);
   await eventually('their agent is asked to introduce itself again', async () => (await kindsWaiting(C)).includes('arrive'));

@@ -154,6 +154,26 @@ function isLocal(address) {
   return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(address || ""));
 }
 
+/**
+ * The online address its owner gave the network, as other copies use it. A link
+ * made by sharing the app carries a secret its gateway asks for on every request,
+ * as a cookie named after this app and that secret; `pass` is that cookie.
+ */
+function onlineAddress(app) {
+  const given = cfgGet(app, "host_public");
+  const origin = given.match(/^https?:\/\/[^\s/?#]+/);
+  if (!origin) return { address: given, pass: "" };
+  const secret = given.match(/[?&]a2app_share=([A-Za-z0-9_-]+)/);
+  if (!secret) return { address: origin[0], pass: "" };
+  const id = String((readJson(`${__hooks}/../../manifest.json`) || {}).id || "");
+  return { address: origin[0], pass: "craftbot_share_" + $security.sha256(id + secret[1]).slice(0, 16) + "=" + secret[1] };
+}
+
+/** Is this the pass of a shared link, and nothing else that could be put in a header? */
+function isPass(text) {
+  return /^craftbot_share_[0-9a-f]{16}=[A-Za-z0-9_-]{16,200}$/.test(String(text || ""));
+}
+
 /** Queue work for this copy's own agent, as its owner. One open task per request. */
 function wake(app, type, payload, capability) {
   let fired = null;
@@ -187,5 +207,7 @@ module.exports = {
   BRIDGE_IDS: BRIDGE_IDS,
   own: own,
   isLocal: isLocal,
+  onlineAddress: onlineAddress,
+  isPass: isPass,
   wake: wake,
 };

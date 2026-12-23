@@ -66,6 +66,18 @@ function open(e) {
   return true;
 }
 
+/**
+ * An invitation to a network behind a shared link carries what opens that link,
+ * and the link's gateway hands every caller on as this app's owner. So while the
+ * network uses one, a request that came in through the tunnel reaches the hosting
+ * routes and nothing else: not the page, the rooms or the settings.
+ */
+function closedToGuests(e) {
+  const tunnelled = e.request.header.get("Cf-Ray") || e.request.header.get("Cf-Connecting-Ip");
+  if (!tunnelled || String(e.request.url.path).indexOf("/net/v1/") === 0) return false;
+  return hosting($app) && (util.cfgGet($app, "host_shared") === "1" || util.onlineAddress($app).pass !== "");
+}
+
 /** Where a request came from. Behind a proxy on this computer, the address the proxy saw. */
 function callerAddress(e) {
   const direct = String(e.remoteIP() || "");
@@ -823,6 +835,7 @@ function people(e) {
 }
 
 module.exports = {
+  closedToGuests: closedToGuests,
   about: about,
   join: join,
   profile: profile,
