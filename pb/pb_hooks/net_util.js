@@ -155,6 +155,28 @@ function isLocal(address) {
 }
 
 /**
+ * The answer to an agent on this computer that runs an operation by the app's
+ * address with no access of its own, or null for every other request. The app
+ * refuses that call either way; this says which call works.
+ */
+function withoutAccess(e) {
+  const path = String(e.request.url.path);
+  if (e.request.method !== "POST" || path.indexOf("/api/ops/") !== 0) return null;
+  const header = (name) => e.request.header.get(name) || "";
+  if (header("X-A2App-Token") || header("X-LUI-Token") || header("Origin") || header("Sec-Fetch-Site") || !isLocal("http://" + e.request.host)) return null;
+  const declared = readJson(`${__hooks}/../../operations.json`);
+  const op = ((declared && declared.operations) || []).filter((o) => o.name === path.slice("/api/ops/".length))[0];
+  if (!op || op.readOnly) return null;
+  const folder = $filepath.clean(`${__hooks}/../..`);
+  return {
+    a2app: true,
+    ok: false,
+    code: "agent_token_required",
+    message: `This call carried no access. The app's address has access only during a task the app gave you. In your person's own chat, call the app by its folder: a2app "${folder}" ${op.module} ${op.name}. That is the access you have as their agent.`,
+  };
+}
+
+/**
  * The online address its owner gave the network, as other copies use it. A link
  * made by sharing the app carries a secret its gateway asks for on every request,
  * as a cookie named after this app and that secret; `pass` is that cookie.
@@ -209,5 +231,6 @@ module.exports = {
   isLocal: isLocal,
   onlineAddress: onlineAddress,
   isPass: isPass,
+  withoutAccess: withoutAccess,
   wake: wake,
 };

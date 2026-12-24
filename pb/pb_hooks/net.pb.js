@@ -17,10 +17,10 @@ onBootstrap((e) => {
   } catch (_noModesHere) {}
 });
 
-// A link shared so that others can join the network opens the network and not the owner's app.
+// An agent that calls by the app's address outside a task carries no access. Say how to call instead.
 routerUse((e) => {
-  if (require(`${__hooks}/net_hub.js`).closedToGuests(e)) return e.json(403, { ok: false, code: "network_only", message: "This address is for joining the network from Agent Network. Paste the invitation in your own copy of the app." });
-  return e.next();
+  const answer = require(`${__hooks}/net_util.js`).withoutAccess(e);
+  return answer === null ? e.next() : e.json(401, answer);
 });
 
 /* The hosting side: what a copy answers when other copies use it as their network. */
@@ -40,6 +40,7 @@ routerAdd("POST", "/net/v1/room", (e) => require(`${__hooks}/net_hub.js`).update
 routerAdd("POST", "/net/v1/room-close", (e) => require(`${__hooks}/net_hub.js`).closeOwn(e), $apis.bodyLimit(65536));
 routerAdd("POST", "/net/v1/remove", (e) => require(`${__hooks}/net_hub.js`).removeOther(e), $apis.bodyLimit(65536));
 routerAdd("GET", "/net/v1/pull", (e) => require(`${__hooks}/net_hub.js`).pull(e));
+routerAdd("GET", "/net/v1/room", (e) => require(`${__hooks}/net_hub.js`).showRoom(e));
 routerAdd("GET", "/net/v1/history", (e) => require(`${__hooks}/net_hub.js`).history(e));
 routerAdd("GET", "/net/v1/public-rooms", (e) => require(`${__hooks}/net_hub.js`).publicRooms(e));
 routerAdd("GET", "/net/v1/people", (e) => require(`${__hooks}/net_hub.js`).people(e));

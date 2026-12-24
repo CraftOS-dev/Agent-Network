@@ -52,6 +52,15 @@ function codeOf(res) {
   return res.status === 0 ? "unreachable" : (res.json && res.json.code) || "http_" + res.status;
 }
 
+/**
+ * Did the network itself stay out of reach? Either nothing answered, or what
+ * stands in front of it did: a tunnel or a gateway with the network gone. Nothing
+ * was decided, so what this copy asked for waits and is tried again.
+ */
+function isAway(res) {
+  return res.status === 0 || res.status === 429 || res.status >= 502 || (res.status === 401 && codeOf(res) !== "key_required");
+}
+
 /* ------------------------------------------------------------- local state */
 
 function upsertPerson(app, card) {
@@ -261,10 +270,17 @@ function applyNotice(app, ev) {
   }
 }
 
-/** Apply a batch from the network, in order. Returns { last, wake, fresh }. */
+/** Ask the network who is in a room now. */
+function refreshRoom(app, room) {
+  const res = call(app, "GET", "/net/v1/room?room=" + room.getString("remote"));
+  if (res.status === 200 && res.json && res.json.body) applyRoom(app, res.json.body, null);
+}
+
+/** Apply a batch from the network, in order. Returns { last, wake, fresh, crowd }. */
 function applyEvents(app, events, me, after) {
   const wake = {};
   const fresh = {};
+  const crowd = {}; // public rooms someone came to or left: the network does not send those a new list
   let last = after;
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
@@ -286,6 +302,7 @@ function applyEvents(app, events, me, after) {
       if (typeof set.icon === "string") room.set("icon", set.icon);
       app.save(room);
     }
+    if (ev.type === "system" && !set && room.getString("kind") === "public") crowd[room.id] = true;
     const rec = set && !ev.body.text ? null : mirrorLine(app, room, ev, me);
     if (ev.n > room.getInt("last_n")) {
       room.set("last_n", ev.n);
@@ -294,18 +311,19 @@ function applyEvents(app, events, me, after) {
     }
     if (rec && ev.type === "message" && rec.getString("problem") !== "sealed" && shouldWake(app, util.byId(app, "rooms", room.id))) wake[room.id] = true;
   }
-  return { last: last, wake: Object.keys(wake), fresh: Object.keys(fresh) };
+  return { last: last, wake: Object.keys(wake), fresh: Object.keys(fresh), crowd: Object.keys(crowd) };
 }
 
 /**
  * Mirror a stretch of a room's past, waking nobody: its latest lines, or the
- * ones before `before`. Returns the highest n it saw, or null when the network
- * did not answer. A stretch with nothing in it means this copy now holds the
+ * ones before `before`. Returns the highest n it saw, null when the network could
+ * not be reached, or -1 when it does not show this person that room's past. A stretch with nothing in it means this copy now holds the
  * room from its first line, which is remembered so the screen can say so.
  */
 function mirrorPast(app, room, me, before) {
   const res = call(app, "GET", "/net/v1/history?room=" + room.getString("remote") + (before ? "&before=" + before : ""));
-  if (res.status !== 200 || !res.json) return null;
+  if (isAway(res)) return null;
+  if (res.status !== 200 || !res.json) return -1;
   const lines = res.json.lines || [];
   let top = 0;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -335,7 +353,7 @@ function bringHistory(app, roomId, me) {
   const room = util.byId(app, "rooms", roomId);
   if (!room || !room.getString("remote")) return;
   const seen = mirrorPast(app, room, me, 0);
-  if (seen === null) return;
+  if (seen === null || seen < 0) return;
   // What was already there when they walked in is not unread.
   const top = Math.max(seen, room.getInt("last_n"));
   room.set("last_n", top);
@@ -395,7 +413,7 @@ function runAction(app, row) {
     if (res.status === 200 && res.json && res.json.room) {
       room.set("remote", res.json.room);
       app.save(room);
-    } else if (res.status !== 0) {
+    } else if (!isAway(res)) {
       failRoom(app, room, "This person could not be reached on the network.");
     }
   } else if (action === "create") {
@@ -405,7 +423,7 @@ function runAction(app, row) {
     if (res.status === 200 && res.json && res.json.room) {
       room.set("remote", res.json.room);
       app.save(room);
-    } else if (res.status !== 0) {
+    } else if (!isAway(res)) {
       failRoom(app, room, (res.json && res.json.message) || "The network did not create this room.");
     }
   } else if (action === "accept" || action === "decline" || action === "leave") {
@@ -431,7 +449,7 @@ function runAction(app, row) {
   } else {
     return "drop";
   }
-  if (res.status === 0) return "stop";
+  if (isAway(res)) return "stop";
   if (res.status !== 200) {
     row.set("problem", codeOf(res));
     // What the person asked for did not happen: say so on their screen, in the network's own words.
@@ -484,7 +502,7 @@ function pushOne(app, rec) {
     }
     return "sent";
   }
-  if (res.status === 0) return "unreachable";
+  if (isAway(res) && res.status !== 429) return "unreachable";
   if (res.status === 429 || res.status >= 500) return "later";
   rec.set("status", "refused");
   rec.set("problem", codeOf(res));
@@ -504,7 +522,7 @@ function leaveNetwork(app) {
   const keys = ["hub", "hub_pass", "key", "member", "cursor", "network_name", "join_code", "join_problem", "directory_at", "active_until", "arrive_task", "arrive_due", "profile_dirty", "leaving", "name_sent", "name_refused", "network_icon", "refused"];
   if (hosted) {
     tables.push("hub_events", "hub_room_members", "hub_rooms", "hub_members", "hub_counter");
-    keys.push("host_on", "host_name", "host_code", "host_greet", "host_open", "host_public", "host_shared", "host_icon");
+    keys.push("host_on", "host_name", "host_code", "host_greet", "host_open", "host_public", "host_icon");
   }
   for (let i = 0; i < tables.length; i++) app.db().newQuery("DELETE FROM " + tables[i]).execute();
   app.db().newQuery("DELETE FROM net_config WHERE k LIKE 'start:%'").execute();
@@ -516,10 +534,10 @@ function leaveNetwork(app) {
 function flush(app) {
   if (util.cfgGet(app, "leaving") === "1") {
     leaveNetwork(app);
-    return false;
+    return;
   }
-  if (!util.cfgGet(app, "hub")) return false;
-  if (!util.cfgGet(app, "key") && !joinNetwork(app)) return false;
+  if (!util.cfgGet(app, "hub")) return;
+  if (!util.cfgGet(app, "key") && !joinNetwork(app)) return;
 
   if (util.cfgGet(app, "profile_dirty") === "1") {
     const res = call(app, "POST", "/net/v1/profile", { name: util.cfgGet(app, "name"), agent: util.cfgGet(app, "agent_name"), about: util.cfgGet(app, "about"), harness: util.cfgGet(app, "harness") });
@@ -531,22 +549,21 @@ function flush(app) {
       util.cfgSet(app, "name_refused", util.cfgGet(app, "name"));
       util.cfgSet(app, "name_refused_at", Date.now());
       util.cfgSet(app, "name", util.cfgGet(app, "name_sent"));
-    } else if (res.status === 0) return false;
+    } else if (isAway(res)) return;
   }
 
   const actions = app.findRecordsByFilter("outbox", "done = false", "created", 30, 0);
   for (let i = 0; i < actions.length; i++) {
     const outcome = runAction(app, actions[i]);
-    if (outcome === "stop") return false;
+    if (outcome === "stop") return;
     actions[i].set("done", true);
     app.save(actions[i]);
   }
 
   const unsent = app.findRecordsByFilter("messages", "mine = true && status = 'sending' && kind = 'say'", "at", 30, 0);
   for (let i = 0; i < unsent.length; i++) {
-    if (pushOne(app, unsent[i]) === "unreachable") return false;
+    if (pushOne(app, unsent[i]) === "unreachable") return;
   }
-  return true;
 }
 
 /* ------------------------------------------------------------- directory */
@@ -573,6 +590,8 @@ function refreshDirectory(app) {
   const seen = {};
   for (let i = 0; i < rooms.length; i++) {
     seen[rooms[i].id] = true;
+    const here = rooms[i].joined ? util.findOne(app, "rooms", "remote", rooms[i].id) : null;
+    if (here && util.jfield(here, "members", []).length !== rooms[i].count) refreshRoom(app, here);
     let rec = util.findOne(app, "directory", "remote", rooms[i].id);
     if (!rec) {
       rec = new Record(app.findCollectionByNameOrId("directory"));
@@ -603,7 +622,9 @@ function noteHarness(app) {
 /** One round. Returns true when something moved. */
 function syncOnce(app) {
   noteHarness(app);
-  if (!flush(app)) return false;
+  flush(app);
+  // What others wrote arrives whether or not something of this copy's own is still waiting to go out.
+  if (!util.cfgGet(app, "hub") || !util.cfgGet(app, "key")) return false;
   const me = util.cfgGet(app, "member");
   let moved = false;
   for (let round = 0; round < 5; round++) {
@@ -624,6 +645,7 @@ function syncOnce(app) {
     const out = applyEvents(app, events, me, after);
     if (out.last !== after) util.cfgSet(app, "cursor", out.last);
     for (let i = 0; i < out.fresh.length; i++) bringHistory(app, out.fresh[i], me);
+    for (let i = 0; i < out.crowd.length; i++) refreshRoom(app, util.byId(app, "rooms", out.crowd[i]));
     for (let i = 0; i < out.wake.length; i++) {
       try {
         util.wake(app, "message.arrived", { room: out.wake[i] }, "reply");

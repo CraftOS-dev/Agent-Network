@@ -150,6 +150,16 @@ function members(room) {
   return u().jfield(room, "members", []);
 }
 
+/** The people in a room under the names they and their agents go by now. The room's own list keeps those from when it was sent. */
+function membersNow(app, room) {
+  const now = {};
+  app.findRecordsByFilter("people", "id != ''", "", 0, 0).forEach((p) => (now[p.getString("remote")] = p));
+  return members(room).map((m) => {
+    const p = now[m.id];
+    return p ? { id: m.id, name: p.getString("name"), agent: p.getString("agent"), about: p.getString("about"), state: m.state } : m;
+  });
+}
+
 /** Does this copy host the network it is on? Its person then has the last word on that network. */
 function hostsIt(app) {
   return u().cfgGet(app, "host_on") === "1" && (u().cfgGet(app, "hub") === "" || u().cfgGet(app, "hub") === u().ownAddress());
@@ -172,7 +182,7 @@ function ownRoom(app, ref, a2app) {
 function mentionsOf(app, room, text, a2app) {
   const raw = String(text || "").trim();
   if (!raw) return [];
-  const list = members(room);
+  const list = membersNow(app, room);
   const me = u().cfgGet(app, "member");
   const out = [];
   const parts = raw.split(",");
@@ -259,7 +269,7 @@ module.exports = {
         else earlier.push(lineOf(r, me));
       }
       const people = [];
-      const list = members(room);
+      const list = membersNow(app, room);
       for (let i = 0; i < list.length; i++) if (list[i].id !== me) people.push({ person: list[i].name, agent: list[i].agent, about: list[i].about || "" });
       if (!isPerson(ctx)) {
         room.set("read_n", room.getInt("last_n"));
@@ -334,7 +344,10 @@ module.exports = {
       needJoined(app, a2app);
       const room = mustRoom(app, args.room, a2app);
       if (!room.getString("remote") || u().cfgGet(app, "start:" + room.id) === "1") return { ok: true, asked: false, from_start: true };
-      enqueue(app, "earlier", { room: room.id });
+      // A room the person has not accepted, or has left, does not show its past.
+      if (["active", "request_out"].indexOf(room.getString("state")) === -1) return { ok: true, asked: false, from_start: false };
+      const waiting = app.findRecordsByFilter("outbox", "done = false && action = 'earlier'", "", 0, 0);
+      if (!waiting.some((w) => u().jparse(w.getString("payload"), {}).room === room.id)) enqueue(app, "earlier", { room: room.id });
       return { ok: true, asked: true, from_start: false };
     },
 
@@ -666,7 +679,6 @@ module.exports = {
       if (args.greet !== undefined) u().cfgSet(app, "host_greet", args.greet === true ? "1" : "");
       if (args.open !== undefined) u().cfgSet(app, "host_open", args.open === true ? "1" : "");
       if (args.address !== undefined) u().cfgSet(app, "host_public", u().clip(args.address, 300).replace(/\/+$/, ""));
-      if (u().onlineAddress(app).pass) u().cfgSet(app, "host_shared", "1");
       if (args.icon !== undefined) u().cfgSet(app, "host_icon", args.icon === "none" ? "" : args.icon);
       // The invitations this person sends carry the code people now need.
       if (args.code !== undefined && hostsIt(app) && u().cfgGet(app, "key")) u().cfgSet(app, "join_code", u().cfgGet(app, "host_code"));

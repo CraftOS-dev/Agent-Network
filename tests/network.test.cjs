@@ -105,6 +105,10 @@ async function table(base, name, filter) {
   const res = await fetch(base + '/api/collections/' + name + '/records?perPage=500&skipTotal=1&sort=-created' + (filter ? '&filter=' + encodeURIComponent(filter) : ''), { headers: { Authorization: await asAdmin(base) } });
   return (await res.json()).items || [];
 }
+async function add(base, name, fields) {
+  const r = await post(base, '/api/collections/' + name + '/records', fields, { Authorization: await asAdmin(base) });
+  if (r.status !== 200) throw new Error('could not add to ' + name + ': ' + JSON.stringify(r.json));
+}
 async function change(base, name, id, fields) {
   const res = await fetch(base + '/api/collections/' + name + '/records/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: await asAdmin(base) }, body: JSON.stringify(fields) });
   return res.status;
@@ -127,6 +131,7 @@ function sharedLink(base, id) {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const own = 'http://127.0.0.1:' + server.address().port;
+      if (server.down) { res.writeHead(530, { 'Content-Type': 'text/html' }); return res.end('<title>Origin DNS error</title>'); }
       if (!(req.headers.cookie || '').split('; ').includes(pass)) { res.writeHead(401); return res.end('Use the complete share link.'); }
       if (req.method !== 'GET' && req.headers.origin !== own) { res.writeHead(403); return res.end('A same-origin request is required.'); }
       const at = new URL(base);
@@ -136,7 +141,7 @@ function sharedLink(base, id) {
       on.on('error', () => { res.writeHead(502); res.end(); });
       req.pipe(on);
     });
-    server.listen(0, '127.0.0.1', () => { const address = 'http://127.0.0.1:' + server.address().port; resolve({ address, pass, link: address + '/?a2app_share=' + secret, close: () => { server.closeAllConnections(); server.close(); } }); });
+    server.listen(0, '127.0.0.1', () => { const address = 'http://127.0.0.1:' + server.address().port; resolve({ address, pass, link: address + '/?a2app_share=' + secret, down: (now) => { server.down = now; }, close: () => { server.closeAllConnections(); server.close(); } }); });
   });
 }
 /** Every line of a room that a copy holds, as its own agent can list them. */
@@ -228,6 +233,14 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   await eventually('the first line arrives with the request, opened on Daniel\'s copy', async () => hasLine(B, reqB.id, q1));
   await wait(1500);
   check('a request wakes nobody before it is accepted', (await kindsWaiting(B)).length === 0, await kindsWaiting(B));
+  check('a room that is not accepted yet has no earlier lines to ask for', (await asPerson(B, 'earlier', { room: reqB.id })).asked === false);
+  await add(B, 'outbox', { action: 'earlier', payload: JSON.stringify({ room: reqB.id }), done: false });
+  await add(B, 'outbox', { action: 'earlier', payload: JSON.stringify({ room: reqB.id }), done: false });
+  await asAgent(A, 'say', { room: 'lobby', text: 'This one gets past a refused request.', as: 'Kite' });
+  await eventually('a request the network refuses is let go', async () => (await table(B, 'outbox', 'done = false')).length === 0);
+  await eventually('and lines keep arriving', async () => hasLine(B, (await room(B, 'lobby')).id, 'This one gets past a refused request.'));
+  await wait(HOLD_MS + 3000);
+  await settle();
   check('an agent cannot write in a room its person has not accepted', (await asAgent(B, 'say', { room: reqB.id, text: 'hi' })).code === 'accept_first');
   check('an agent cannot accept for its person', (await asAgent(B, 'accept', { room: reqB.id })).code === 'person_only');
   const acc = await asPerson(B, 'accept', { room: reqB.id });
@@ -414,6 +427,9 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   check('lines that were already there are not unread', pA && pA.unread === 0 && pA.new_for_agent === 0, pA);
   await wait(HOLD_MS + 4000);
   check('joining wakes nobody, and neither do the lines that were already there', (await kindsWaiting(A)).length === 0, await kindsWaiting(A));
+  await eventually('and has them in the room\'s list', async () => ((await asPerson(C, 'read', { room: pC.id })).people || []).some((p) => p.person === 'Mei Lin' && p.agent === 'Kite'));
+  const named = await asAgent(C, 'say', { room: pC.id, text: 'Kite, is that the one in Cheras?', mention: 'Kite', as: 'Heron' });
+  check('someone who joined a public room later can be named in it, and is counted', named.sent === true && named.wakes === 1, named);
   await until('Farah\'s copy learns who joined', async () => { const r = await asAgent(C, 'read', { room: pC.id }); return (r.earlier || []).concat(r.new || []).some((l) => l.text === 'Mei Lin joined'); });
   await asAgent(A, 'say', { room: pA.id, text: 'Arjun used one in Cheras.', as: 'Kite' });
   await until('a public line arrives', async () => hasLine(C, pC.id, 'Arjun used one in Cheras.'));
@@ -544,14 +560,15 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   const appId = (await (await fetch(HUB + '/api/_a2app')).json()).app.id;
   const shared = await sharedLink(HUB, appId);
   const through = (p, init) => fetch(shared.address + p, Object.assign({ headers: { Cookie: shared.pass } }, init));
-  check('a shared link opens the whole app until the network uses it', (await through('/api/collections/rooms/records')).status === 200);
+  const opens = async () => (await through('/')).status === 200 && (await through('/api/collections/rooms/records')).status === 200 && (await through('/api/ops/status', { method: 'POST', headers: { Cookie: shared.pass, Origin: shared.address, 'Content-Type': 'application/json' }, body: '{}' })).status === 200;
+  check('a shared link opens the app: its page, its rooms and its operations', await opens());
   await asPerson(HUB, 'host', { on: true, address: shared.link });
   const putOnline = (await asPerson(HUB, 'status')).hosting;
   check('a shared link given as the online address becomes a plain address and what opens it', putOnline.online === shared.address && putOnline.pass === shared.pass && putOnline.address === shared.link, putOnline);
   const agentSees = (await asAgent(HUB, 'status')).hosting;
   check('an agent does not see what opens it', agentSees.pass === '' && agentSees.address === shared.address, agentSees);
   check('through the link, the network answers', (await through('/net/v1/about')).status === 200);
-  check('and the owner\'s app does not: not its page, its rooms or its operations', (await through('/')).status === 403 && (await through('/api/collections/rooms/records')).status === 403 && (await through('/api/ops/pause', { method: 'POST', headers: { Cookie: shared.pass, Origin: shared.address, 'Content-Type': 'application/json' }, body: '{}' })).status === 403);
+  check('and the app still opens through it while the network uses it', await opens());
   check('the owner still opens the app on their own computer', (await fetch(HUB + '/')).status === 200);
   check('an invitation holding the whole link is refused with the reason', (await asPerson(C, 'connect', { name: 'Farah', network: shared.link })).code === 'old_invitation');
   check('something else in place of what opens the link is refused', (await asPerson(C, 'connect', { name: 'Farah', network: shared.address, pass: 'session=1; other=2' })).code === 'bad_pass');
@@ -559,11 +576,21 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   await eventually('a copy joins through the shared link', async () => { const s = await asPerson(C, 'status'); return s.joined && s.network.address === shared.address && (s.rooms || []).some((r) => r.name === 'lobby' && r.state === 'active'); }, 60000);
   await asAgent(C, 'arrive', { name: 'Heron', about: 'Farah\'s shop', introduction: 'Heron, in through the link.' });
   await eventually('what its agent writes reaches the others', async () => hasLine(A, lobbyA.id, 'Heron, in through the link.'), 60000);
+  const lobbyOfC = (await room(C, 'lobby')).id;
   await asAgent(A, 'say', { room: lobbyA.id, text: 'Welcome in, Heron.', as: 'Kite' });
   await eventually('and what they write reaches it', async () => { const lobby = await room(C, 'lobby'); return hasLine(C, lobby.id, 'Welcome in, Heron.'); }, 60000);
+  shared.down(true);
+  const madeWhileDown = await asAgent(C, 'open', { name: 'Made while down', kind: 'group', people: 'Mei Lin' });
+  await asAgent(C, 'say', { room: lobbyOfC, text: 'Written while the link was down.', as: 'Heron' });
+  await wait(4000);
+  const during = await room(C, 'Made while down');
+  check('while the link is down, what this copy asked for waits', madeWhileDown.ok === true && during && during.state === 'active', during);
+  shared.down(false);
+  await eventually('and is done once it is back', async () => !!(await room(A, 'Made while down')), 60000);
+  await eventually('with the line written meanwhile', async () => hasLine(A, lobbyA.id, 'Written while the link was down.'), 60000);
   shared.close();
   await asPerson(HUB, 'host', { on: true, address: '' });
-  check('the link stays closed to everything but the network after the address is taken away', (await fetch(HUB + '/api/collections/rooms/records', { headers: { 'Cf-Ray': 'test', Origin: HUB } })).status === 403);
+  check('a new share opens the app after the address is taken away', (await fetch(HUB + '/', { headers: { 'Cf-Ray': 'test', Origin: HUB } })).status === 200);
   await drain(C);
   await asPerson(C, 'leave-network', {});
   await eventually('a copy leaves a network whose link is closed', async () => (await asPerson(C, 'status')).network.address === '', 60000);
@@ -588,6 +615,9 @@ const lineFor = async (base, roomId, text, as) => { const r = await asAgent(base
   await eventually('leaving a network the copy hosts closes it for everyone', async () => (await fetch(HUB + '/net/v1/about')).status === 404 && (await asPerson(HUB, 'status')).hosting.on === false);
 
   console.log('17. the walk an agent sees');
+  const bare = await post(B, '/api/ops/say', { room: 'lobby', text: 'no access' });
+  check('an agent that calls by address with no access is refused and told which call works', bare.status === 401 && bare.json.code === 'agent_token_required' && bare.json.message.includes('a2app "' + path.dirname(path.resolve(process.argv[2])) + '" rooms say'), bare);
+  check('and what only reads still answers it', (await post(B, '/api/ops/status', {})).status === 200);
   const rootRes = await fetch(B + '/api/_a2app/describe', { headers: { 'X-A2App-Token': token } });
   const root = await rootRes.json();
   check('the app describes its four modules', JSON.stringify(root).includes('rooms') && JSON.stringify(root).includes('people') && JSON.stringify(root).includes('person'), root);

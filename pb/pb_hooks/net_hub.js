@@ -66,18 +66,6 @@ function open(e) {
   return true;
 }
 
-/**
- * An invitation to a network behind a shared link carries what opens that link,
- * and the link's gateway hands every caller on as this app's owner. So while the
- * network uses one, a request that came in through the tunnel reaches the hosting
- * routes and nothing else: not the page, the rooms or the settings.
- */
-function closedToGuests(e) {
-  const tunnelled = e.request.header.get("Cf-Ray") || e.request.header.get("Cf-Connecting-Ip");
-  if (!tunnelled || String(e.request.url.path).indexOf("/net/v1/") === 0) return false;
-  return hosting($app) && (util.cfgGet($app, "host_shared") === "1" || util.onlineAddress($app).pass !== "");
-}
-
 /** Where a request came from. Behind a proxy on this computer, the address the proxy saw. */
 function callerAddress(e) {
   const direct = String(e.remoteIP() || "");
@@ -802,6 +790,18 @@ function history(e) {
   return e.json(200, { ok: true, lines: lines });
 }
 
+/** GET /net/v1/room?room= -> the room as this member sees it, with who is in it now. */
+function showRoom(e) {
+  const app = $app;
+  const me = enter(e);
+  if (me === null) return;
+  const roomId = util.clip(e.request.url.query().get("room"), 32);
+  const room = util.byId(app, "hub_rooms", roomId);
+  const mine = room ? membership(app, roomId, me.id) : null;
+  if (!mine || mine.getString("state") !== "joined") return refuse(e, 403, "not_in_room", "You are not in this room.");
+  return e.json(200, { ok: true, body: roomBody(app, room, me.id) });
+}
+
 /** GET /net/v1/public-rooms -> every public room, with how many are in it. */
 function publicRooms(e) {
   const app = $app;
@@ -835,7 +835,6 @@ function people(e) {
 }
 
 module.exports = {
-  closedToGuests: closedToGuests,
   about: about,
   join: join,
   profile: profile,
@@ -856,6 +855,7 @@ module.exports = {
   dropMember: dropMember,
   pull: pull,
   history: history,
+  showRoom: showRoom,
   publicRooms: publicRooms,
   people: people,
 };
